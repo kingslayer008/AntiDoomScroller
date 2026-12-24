@@ -194,8 +194,10 @@ What the workflow does:
    - If repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` are all present, the Base64 keystore is decoded to the runner temp dir and Gradle signs with it as `app-release.apk` (artifact file `AntiDoomscroller-release.apk`).
    - Otherwise the build uses the committed development keystore, producing `AntiDoomscroller-release-debugsigned.apk` (release build, debug-equivalent signing). Google Sign-In still works because its SHA-1/SHA-256 are registered in Firebase.
 4. Runs `./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon`.
-5. Copies the APK to `dist/`, writes a `.sha256` file, and uploads both with `actions/upload-artifact@v4` (30-day retention).
-6. On `v*` tags, `softprops/action-gh-release@v2` attaches the APK/checksum and generates release notes.
+5. Copies the APK to `dist/`, writes a `.sha256` file, and uploads both with `actions/upload-artifact@v7` (30-day retention).
+6. On `v*` tags, `softprops/action-gh-release@v3` attaches the APK/checksum and generates release notes.
+
+The workflow pins current action major versions (`actions/checkout@v7`, `actions/setup-java@v6`, `android-actions/setup-android@v4`, `actions/upload-artifact@v7`, `softprops/action-gh-release@v3`).
 
 To use a production release key:
 
