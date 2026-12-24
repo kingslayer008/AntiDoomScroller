@@ -1,14 +1,14 @@
 # AntiDoomscroller
 
-An Android app for daily app limits with a human key holder. The **focus user** picks the apps that distract them; an **accountability partner** sets the daily cap and is the only one who can add more time — either by reading out a one-time code shown only on the partner's phone, or by unlocking the app remotely.
+An Android app for daily app limits with a human key holder. The **focus user** picks the apps that distract them; an **accountability partner** sets the daily cap and is the only one who can add more time ΓÇö either by reading out a one-time code shown only on the partner's phone, or by unlocking the app remotely.
 
 Built with Kotlin + Jetpack Compose on Android, and Firebase Auth + Firestore + Cloud Functions + FCM on the backend.
 
 > **Current status:** the Android app, Cloud Functions and Firestore rules compile/test in this workspace. The direct-install demo APK was exercised on an Android 16/API 37 emulator: demo flow, limit editing, real foreground counting, block overlay, request -> partner code -> redemption -> unlock, and remote unlock. The backend suite (`76` checks: roles, invite consumption, code secrecy/regeneration/attempt limits, remote grants, usage/heartbeat sync, FCM token privacy and Firestore rules) passes against local Firebase emulators.
 >
-> A dedicated Firebase project has now been created and configured for this app — **`antidoomscroller-2026`** — with the Android app registered, Email/Password **and Google Sign-In** enabled, Firestore created in `asia-south1`, and Firestore rules/indexes deployed. `app/google-services.json` is in place and **`dist/AntiDoomscroller-live.apk`** is built with that config (including Google Sign-In). The Google OAuth web client, Android debug SHA-1/SHA-256, and the shared development keystore are configured.
+> A dedicated Firebase project has now been created and configured for this app - **`antidoomscroller-2026`** - with the Android app registered, Email/Password **and Google Sign-In** enabled, Firestore created in `asia-south1`, and Firestore rules/indexes deployed. The local (gitignored) `app/google-services.json` and **`dist/AntiDoomscroller-live.apk`** exist only in this working copy. The Google OAuth web client and Android SHA-1/SHA-256 fingerprints are configured in Firebase. **No Firebase config, API key, keystore, or password is tracked in git.**
 >
-> **GitHub Actions:** `.github/workflows/release.yml` runs tests and builds a signed release APK on pushes/PRs/manual dispatch, uploading it as the `AntiDoomscroller-release-apk` artifact and publishing a GitHub Release for `v*` tags. The latest pushed workflow run passed and uploaded the APK — see **[GitHub Actions — release APK](#github-actions--release-apk)**.
+> **GitHub Actions:** `.github/workflows/release.yml` runs tests and builds a production-signed release APK on pushes/PRs/manual dispatch, uploading it as the `AntiDoomscroller-release-apk` artifact and publishing a GitHub Release for `v*` tags. It reads `google-services.json` and the release keystore from **five required GitHub Actions secrets** - add them before the next run. See **[GitHub Actions - release APK](#github-actions--release-apk)**.
 >
 > **One live step remains:** Cloud Functions require the **Blaze** plan. Until Blaze is enabled and `firebase deploy --only functions` succeeds, live sign-in works but creating/joining a household shows a backend error. See **[Current Firebase project](#current-firebase-project-configured)** for the exact remaining command. A real Google-account sign-in and Device Owner provisioning on physical hardware are also still yours to run.
 
@@ -46,12 +46,12 @@ Built with Kotlin + Jetpack Compose on Android, and Firebase Auth + Firestore + 
 ## The product in one minute
 
 1. One person creates an account and a household as **Focus user**; the other joins with the invite code as **Accountability partner** (or the partner creates and the focus user joins).
-2. The focus user opens **Today → Choose apps to limit** and proposes apps. Each starts as a 60 min/day proposal.
-3. The partner opens **Limits**, sets the cap (1 minute–24 hours) or removes the app. The focus user cannot raise, remove, or activate a cap.
+2. The focus user opens **Today ΓåÆ Choose apps to limit** and proposes apps. Each starts as a 60 min/day proposal.
+3. The partner opens **Limits**, sets the cap (1 minuteΓÇô24 hours) or removes the app. The focus user cannot raise, remove, or activate a cap.
 4. The focus user's phone counts foreground time only while the screen is on and unlocked, for limited apps only. At the cap, the app is blocked.
 5. To get more time, the focus user asks from the block screen or app. The partner chooses **5, 15, 30, 60 minutes or rest of day** and can:
-   - **Unlock remotely** — applies immediately as soon as the focus phone is in sync; no code needs typing.
-   - **Generate a 6-digit code** — shown only on the partner's phone, expires after 5 minutes, single use, 5 attempts. Read it out; the focus user types it in.
+   - **Unlock remotely** ΓÇö applies immediately as soon as the focus phone is in sync; no code needs typing.
+   - **Generate a 6-digit code** ΓÇö shown only on the partner's phone, expires after 5 minutes, single use, 5 attempts. Read it out; the focus user types it in.
 6. A top-up adds to today's allowance. At midnight in the household's timezone the daily usage and all top-ups reset; the base cap returns.
 7. The partner sees whether protection is actually working on the focus phone (permissions, last check-in, engine) and gets an alert when something is off.
 
@@ -62,7 +62,7 @@ The app automatically uses the strongest engine available on the focus device:
 | Engine | When active | How it blocks | Bypass resistance |
 | --- | --- | --- | --- |
 | **Overlay** (standard) | Any normal install | The AccessibilityService watches foreground window changes. At the cap, a full-screen `TYPE_ACCESSIBILITY_OVERLAY` block screen covers the app. Usage access counts foreground time. | Bypassable by disabling Accessibility, force-stop, clearing app data, uninstall, safe mode, or a modified client. The partner sees missing check-ins / off permissions. |
-| **Managed Device Owner** | Phone provisioned as Device Owner (`dpm set-device-owner …`) | Android's `DevicePolicyManager.setPackagesSuspended` suspends limited apps at the cap — even apps not currently open — and the daily reset or a partner grant un-suspends them. Uninstall is blocked while limits are active. | Strong for a personal phone. A determined owner with ADB/factory reset can still remove Device Owner. Requires provisioning (fresh device / factory reset) and is not needed for casual use. |
+| **Managed Device Owner** | Phone provisioned as Device Owner (`dpm set-device-owner ΓÇª`) | Android's `DevicePolicyManager.setPackagesSuspended` suspends limited apps at the cap ΓÇö even apps not currently open ΓÇö and the daily reset or a partner grant un-suspends them. Uninstall is blocked while limits are active. | Strong for a personal phone. A determined owner with ADB/factory reset can still remove Device Owner. Requires provisioning (fresh device / factory reset) and is not needed for casual use. |
 
 The **overlay** engine needs both **Usage access** and the **Accessibility service**. The Accessibility service is declared with `canRetrieveWindowContent="false"` and only receives `typeWindowStateChanged` events (to know which package is in front). It does not read screen content or keystrokes. The overlay is hosted by the service, so no `SYSTEM_ALERT_WINDOW` permission is required.
 
@@ -75,7 +75,7 @@ In **demo mode** the app always uses the overlay engine and never suspends packa
 
 ---
 
-## Quick start — direct APKs
+## Quick start ΓÇö direct APKs
 
 Two installable APKs are in `dist/`:
 
@@ -90,17 +90,17 @@ Install the chosen APK on an Android phone (Android 8.0+), allowing install from
 
 ### Demo APK walkthrough
 
-1. Install `dist/AntiDoomscroller-demo.apk` and open the app → **Explore the demo**.
+1. Install `dist/AntiDoomscroller-demo.apk` and open the app ΓåÆ **Explore the demo**.
 2. Try the demo as a single phone:
-   - As **Focus user (Maya)**: **Choose apps to limit** → pick an app (e.g. Clock/Chrome). It waits for the partner's cap.
-   - Tap **SWITCH** on the demo strip → **Limits** → **Set daily limit** on the proposed app. For a quick test choose 1 minute.
-   - Switch back to Focus → **Protection** → enable **Usage access** and **Accessibility service** (and optionally notifications/battery).
+   - As **Focus user (Maya)**: **Choose apps to limit** ΓåÆ pick an app (e.g. Clock/Chrome). It waits for the partner's cap.
+   - Tap **SWITCH** on the demo strip ΓåÆ **Limits** ΓåÆ **Set daily limit** on the proposed app. For a quick test choose 1 minute.
+   - Switch back to Focus ΓåÆ **Protection** ΓåÆ enable **Usage access** and **Accessibility service** (and optionally notifications/battery).
    - Open the limited app and keep it in the foreground for the cap duration. At the cap the full-screen block overlay appears.
-   - Tap **Ask Jordan for more time** → choose 5 minutes → send. Switch to Partner → **Requests** → **Respond with time**. Try both **Unlock remotely now** and **Generate a 6-digit code instead**.
-   - For the code route, switch to Focus → **Requests**, enter the 6 digits. Time is added and the overlay disappears / the app becomes usable again.
+   - Tap **Ask Jordan for more time** ΓåÆ choose 5 minutes ΓåÆ send. Switch to Partner ΓåÆ **Requests** ΓåÆ **Respond with time**. Try both **Unlock remotely now** and **Generate a 6-digit code instead**.
+   - For the code route, switch to Focus ΓåÆ **Requests**, enter the 6 digits. Time is added and the overlay disappears / the app becomes usable again.
 3. The demo is local to the phone and in-memory for the session; it clears on re-entering demo or signing out. It never talks to Firebase.
 
-> Sideloaded builds: Android 13+ may block enabling Accessibility for apps installed outside a store. Go to **App info → three-dot menu → Allow restricted settings**, then enable AntiDoomscroller under **Accessibility**. The app repeats this hint in Protection → Required permissions.
+> Sideloaded builds: Android 13+ may block enabling Accessibility for apps installed outside a store. Go to **App info ΓåÆ three-dot menu ΓåÆ Allow restricted settings**, then enable AntiDoomscroller under **Accessibility**. The app repeats this hint in Protection ΓåÆ Required permissions.
 
 ### Build the APK yourself
 
@@ -144,80 +144,110 @@ Project **`antidoomscroller-2026`** (display name *AntiDoomscroller*) was create
 | Setting | Value / status |
 | --- | --- |
 | Project ID / number | `antidoomscroller-2026` / `301979735654` |
-| Android app | `com.antidoomscroller` → app ID `1:301979735654:android:fd5d83faeb99de35913fa7` |
-| Config files | `app/google-services.json` (committed client config) and `.firebaserc` with alias `default` (gitignored) |
-| Email/Password auth | **Enabled** — live REST sign-up followed by delete succeeded |
-| Google Sign-In | **Enabled** — web client `301979735654-unbdapkl5si6gavhhqosc1gef2hj00d9.apps.googleusercontent.com`; Android debug SHA-1/SHA-256 registered |
+| Android app | `com.antidoomscroller` ΓåÆ app ID `1:301979735654:android:fd5d83faeb99de35913fa7` |
+| Config files | `app/google-services.json` is **gitignored/local only** (contains API keys); CI receives it through the `GOOGLE_SERVICES_JSON` secret. `.firebaserc` is local/gitignored. |
+| Email/Password auth | **Enabled** - live REST sign-up followed by delete succeeded |
+| Google Sign-In | **Enabled** - OAuth web client created; Android SHA-1/SHA-256 fingerprints registered in Firebase (not committed as files) |
 | Firestore | Database `(default)` created in **`asia-south1`** |
 | Security rules / indexes | **Deployed** (`firebase deploy --only firestore` via Firebase MCP succeeded) |
-| Cloud Functions | Code ready and emulator-tested; **not deployed — project is on Spark. Blaze billing is required.** |
-| Live APK | `dist/AntiDoomscroller-live.apk` — release-mode build with live config and Google Sign-In (signed with the repo's registered development keystore) |
-| CI build | `.github/workflows/release.yml` → release APK artifact on every push/PR/manual run; GitHub Release on `v*` tags |
-| Demo APK | `dist/AntiDoomscroller-demo.apk` (no Firebase config; local demo only) |
+| Cloud Functions | Code ready and emulator-tested; **not deployed - project is on Spark. Blaze billing is required.** |
+| Live APK | `dist/AntiDoomscroller-live.apk` - local release-mode build with Google Sign-In (signed with the local gitignored development keystore) |
+| CI build | `.github/workflows/release.yml` -> production-signed release APK using GitHub Actions secrets (not yet configured in the repository); no key material in git |
+| Demo APK | `dist/AntiDoomscroller-demo.apk` (local only; no Firebase config) |
 
-**Remaining live step:** open the Firebase console → Usage and billing → upgrade to **Blaze** (link: `https://console.firebase.google.com/project/antidoomscroller-2026/usage/details`), attach a billing account and budget alerts, then deploy the already-written functions:
+**Remaining live step:** open the Firebase console ΓåÆ Usage and billing ΓåÆ upgrade to **Blaze** (link: `https://console.firebase.google.com/project/antidoomscroller-2026/usage/details`), attach a billing account and budget alerts, then deploy the already-written functions:
 
 ```powershell
 firebase deploy --only functions --project antidoomscroller-2026
 ```
 
-No Android rebuild is needed after the functions deploy — the live APK already points at the right project and region. Until Functions are deployed, real account sign-in works but starting/joining a household fails with a backend-unavailable error; use the demo APK to exercise the full flow in the meantime.
+No Android rebuild is needed after the functions deploy ΓÇö the live APK already points at the right project and region. Until Functions are deployed, real account sign-in works but starting/joining a household fails with a backend-unavailable error; use the demo APK to exercise the full flow in the meantime.
 
-Firebase CLI on this machine uses the signed-in account and `.firebaserc`; `firebase use` should report `default (antidoomscroller-2026)`. The Google API key in `google-services.json` is a client identifier, not a server secret; the secret HMAC pepper is created separately in server-only Firestore `_server/config` on first code issuance.
+The local `app/google-services.json` and `.firebaserc` are gitignored and must never be committed. The Firebase Android API key is a client identifier rather than a server credential, but it is still treated as sensitive and is no longer tracked. Because the config was briefly present in earlier git history, **restrict or rotate that Android API key in Google Cloud Console** (API restrictions: Identity Toolkit, Firestore, FCM; Android app restriction: `com.antidoomscroller` + signing SHA-1) if you want to treat it as compromised. The secret HMAC pepper is created separately in server-only Firestore `_server/config` on first code issuance.
 
 ### Google Sign-In setup
 
 - **App flow:** `AuthScreen` shows **Continue with Google** above the email form. It uses AndroidX Credential Manager (`androidx.credentials` 1.6.0 + `com.google.android.libraries.identity.googleid:googleid` 1.1.1) with the web client ID read at runtime from the generated `default_web_client_id` resource. The returned Google ID token is exchanged with `FirebaseAuth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))`; existing Firestore/role logic is unchanged. Google creates the Auth user on first sign-in; no separate sign-up step is needed.
 - **No account on the device:** the emulator test (which has no Google account) reached Google Play services and showed *"No Google account is available on this phone. Add one in Android Settings, or use email sign-in."* without crashing. Dismissing the account picker produces no error banner. A real Google-account sign-in still needs to be tested on a phone with a Google account.
-- **OAuth consent screen:** `firebase deploy --only auth` enabled Google Sign-In and Firebase created the web client. If a real phone shows *"Access blocked"* / "app is in testing", open Google Cloud Console → APIs & Services → OAuth consent screen for `antidoomscroller-2026`, set the publishing status to **In production** (scopes are only email/profile/openid), or add the test Gmail addresses under **Test users**. This is a Google Cloud console step not exposed through the Firebase CLI/MCP used here.
-- **SHA fingerprints registered on the Android app:** SHA-1 `81:02:CF:BB:6E:90:77:C9:4A:9B:CE:78:2B:B9:D6:4D:FB:5E:EF:A4`, SHA-256 `29:38:58:EC:D1:17:0C:DD:2C:B3:C7:EB:10:1F:57:EB:08:93:DE:11:39:C2:E5:AB:00:E9:1E:8B:EB:84:DA:97`. These belong to `keystore/antidoom-debug.keystore` (`alias antidoom-debug`, store/key password `android`), a **non-secret development keystore committed to the repo** and shared by local builds and the CI fallback. It is fine for direct APKs; use a real release keystore for production and register that keystore's SHA-1 in Firebase too.
+- **OAuth consent screen:** `firebase deploy --only auth` enabled Google Sign-In and Firebase created the web client. If a real phone shows *"Access blocked"* / "app is in testing", open Google Cloud Console ΓåÆ APIs & Services ΓåÆ OAuth consent screen for `antidoomscroller-2026`, set the publishing status to **In production** (scopes are only email/profile/openid), or add the test Gmail addresses under **Test users**. This is a Google Cloud console step not exposed through the Firebase CLI/MCP used here.
+- **Local development keystore (not committed):** the Android SHA-1/SHA-256 fingerprints registered on the Firebase app belong to `keystore/antidoom-debug.keystore` on this developer machine. **`keystore/` is gitignored; the file is not in the repository or its history.** A fresh clone has no keystore; generate your own debug/release key, register its SHA-1 in Firebase (or use the CI release-signing secrets) before testing Google Sign-In.
+- **No key material in git:** `google-services.json`, `*.keystore`, `*.jks`, `keystore.properties`, `.firebaserc`, service-account JSON and `.env*` are gitignored. CI obtains the Firebase config and release key from encrypted GitHub Actions secrets; never commit them or paste them into workflow files.
 - **iOS/web or other Google accounts:** not in scope. Google Sign-In on Android requires Google Play services.
 
 ---
 
-## GitHub Actions — release APK
+## GitHub Actions - release APK
 
 Workflow: [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
+**No Firebase config, API key, keystore, or password is stored in git.** The workflow requires five encrypted repository secrets under **GitHub -> Settings -> Secrets and variables -> Actions**:
+
+| Secret | Value |
+| --- | --- |
+| `GOOGLE_SERVICES_JSON` | Full contents of your local `app/google-services.json` (the file containing the Firebase Android API key) |
+| `ANDROID_KEYSTORE_BASE64` | Base64 encoding of the production release keystore (`.jks`) |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
+| `ANDROID_KEY_ALIAS` | Key alias inside the keystore |
+| `ANDROID_KEY_PASSWORD` | Key password |
+
+If any of the five is missing, the job fails early at **Validate required repository secrets** with the missing names. This is intentional: the workflow must never publish a debug-signed or unconfigured APK as a release. Fork pull requests are skipped because GitHub does not expose secrets to them.
+
 | Trigger | What happens |
 | --- | --- |
-| Push to `main` / `master` | Runs Android unit tests, builds `assembleRelease`, uploads the APK + SHA-256 as artifact `AntiDoomscroller-release-apk` |
-| Pull request to `main` / `master` | Same test + release build, artifact uploaded for the PR run |
+| Push to `main` / `master` | Tests + signed release build; uploads APK + SHA-256 as the `AntiDoomscroller-release-apk` artifact |
+| Pull request from a branch in this repo | Same test + release build; artifact uploaded for the PR run |
 | Manual **Run workflow** (`workflow_dispatch`) | Same as a branch push |
 | Tag `v*` (e.g. `v0.2.0`) | Same build, then creates/updates a **GitHub Release** with the APK and checksum attached |
 
 What the workflow does:
 
-1. Checks out the repo; since `app/google-services.json` and `keystore/antidoom-debug.keystore` are committed, no config secrets are needed for the live build.
-2. Sets up Temurin JDK 21, the Android SDK, `platforms;android-37.0` and `build-tools;36.0.0`.
-3. **Signing:**
-   - If repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` are all present, the Base64 keystore is decoded to the runner temp dir and Gradle signs with it as `app-release.apk` (artifact file `AntiDoomscroller-release.apk`).
-   - Otherwise the build uses the committed development keystore, producing `AntiDoomscroller-release-debugsigned.apk` (release build, debug-equivalent signing). Google Sign-In still works because its SHA-1/SHA-256 are registered in Firebase.
-4. Runs `./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon`.
-5. Copies the APK to `dist/`, writes a `.sha256` file, and uploads both with `actions/upload-artifact@v7` (30-day retention).
-6. On `v*` tags, `softprops/action-gh-release@v3` attaches the APK/checksum and generates release notes.
+1. Checks out the repo, then sets up Temurin JDK 21, the Android SDK, `platforms;android-37.0`, `build-tools;36.0.0` and `platform-tools`.
+2. Validates that all five secrets exist; fails with an explicit error listing any missing names.
+3. Writes `GOOGLE_SERVICES_JSON` to `app/google-services.json` in the ephemeral runner workspace only. It parses the JSON and asserts `project_id == antidoomscroller-2026` and package `com.antidoomscroller`, so a wrong project/package fails before building.
+4. Decodes `ANDROID_KEYSTORE_BASE64` into `$RUNNER_TEMP/release.keystore` (runner temp, never committed), exports `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` to Gradle, and signs the release build with that key.
+5. Runs `./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon`.
+6. Copies `app-release.apk` to `dist/AntiDoomscroller-release.apk`, writes a `.sha256`, and uploads both as artifact `AntiDoomscroller-release-apk` with `actions/upload-artifact@v7` (30-day retention).
+7. On `v*` tags, attaches the APK and checksum to a GitHub Release with `softprops/action-gh-release@v3`.
 
-The workflow pins current action major versions (`actions/checkout@v7`, `actions/setup-java@v6`, `android-actions/setup-android@v4`, `actions/upload-artifact@v7`, `softprops/action-gh-release@v3`).
+The workflow pins current action majors: `actions/checkout@v7`, `actions/setup-java@v6`, `android-actions/setup-android@v4`, `actions/upload-artifact@v7`, `softprops/action-gh-release@v3`.
 
-To use a production release key:
+### Add the five secrets
+
+Create (or locate) a release keystore **outside** version control. The repo's `.gitignore` blocks `keystore/`, `*.jks`, `*.keystore` and `keystore.properties`; double-check with `git status --ignored` and `git ls-files` before pushing.
 
 ```powershell
-# one-time keystore creation (keep it out of git; the path is .gitignored)
+# one-time keystore creation; keystore/ is gitignored. Use strong passwords and keep them in a password manager.
 & 'C:\Program Files\Android\Android Studio\jbr\bin\keytool.exe' -genkeypair -v `
   -keystore 'keystore\release.jks' -alias antidoom -keyalg RSA -keysize 4096 -validity 10000
+
+# Base64 for the ANDROID_KEYSTORE_BASE64 secret
 [Convert]::ToBase64String([IO.File]::ReadAllBytes('keystore\release.jks')) | Set-Clipboard
+
+# SHA fingerprints to register in Firebase -> Project settings -> Your apps -> Add fingerprint
+& 'C:\Program Files\Android\Android Studio\jbr\bin\keytool.exe' -list -v `
+  -keystore 'keystore\release.jks' -alias antidoom | Select-String 'SHA1:|SHA256:'
 ```
 
-- Register the release keystore's SHA-1 (and SHA-256) on the Firebase Android app (`com.antidoomscroller`), otherwise Google Sign-In will fail with a developer-error in that APK.
-- Add the four `ANDROID_*` secrets in GitHub → Settings → Secrets and variables → Actions.
-- For local release builds, set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` before `.\gradlew.bat :app:assembleRelease`.
+Then, in GitHub -> the repository -> **Settings -> Secrets and variables -> Actions**, add:
+- `GOOGLE_SERVICES_JSON`: paste the full JSON from the local `app/google-services.json`.
+- `ANDROID_KEYSTORE_BASE64`: paste the Base64 string copied above (one line, no `data:` prefix).
+- `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`: the keystore values.
 
-**Verified on GitHub:** [run 51649297011](https://github.com/kingslayer008/AntiDoomScroller/actions/runs/51649297011) (commit `1a71ecf`) passed every step — JDK 21, Android SDK setup, unit tests, `assembleRelease`, APK collection and artifact upload. (The earlier run 51648612279 on the workflow commit also passed after updating the actions.) It produced artifact **`AntiDoomscroller-release-apk`** (about 13.6 MB zipped; file `AntiDoomscroller-release-debugsigned.apk`, because no production signing secrets are configured yet). Download it from the run page's Artifacts section. The same Gradle tasks, signing fallback, install and Google Sign-In button were also verified locally on the API 37 emulator.
+Also register the release keystore's **SHA-1 and SHA-256** on the Firebase Android app (`com.antidoomscroller`); otherwise Google Sign-In will fail in the release APK with a developer error. Once secrets are saved, run the workflow via **Actions -> Build Release APK -> Run workflow** (or push a commit).
 
-The first run failed in the old `setup-android@v3` step; the workflow now pins current action majors (see below). Repository `ANDROID_*` signing secrets are not configured, so only the fallback signing path has run on GitHub; the production-secret path was exercised locally by setting the same environment variables.
+Local production-signed build with the same inputs:
+
+```powershell
+$env:ANDROID_KEYSTORE_PATH = (Resolve-Path 'keystore\release.jks').Path
+$env:ANDROID_KEYSTORE_PASSWORD = '...'
+$env:ANDROID_KEY_ALIAS = 'antidoom'
+$env:ANDROID_KEY_PASSWORD = '...'
+.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
+```
+
+**Current verification status:** three earlier GitHub runs (`51648612279`, `51649297011`, `51649787788`) passed while the workflow used the now-removed committed config/debug keystore; those commits were rewritten out of `main` when the secrets were scrubbed. The rewritten, secret-only workflow has **not yet run on GitHub** because the five repository secrets are not configured here. Its YAML is validated, and the same signing-input path (env vars + local config, `testDebugUnitTest assembleRelease`) was run and installed successfully on the API 37 emulator before rewriting. If secrets are missing on the next run, the job will fail early with the explicit missing-secret message described above.
 
 ---
-
 ## Go live with Firebase (reference for a fresh project)
 
 The project created for this app is already configured as above. These steps document how it was set up and what to do for another project (for example, separate dev/prod projects).
@@ -227,9 +257,9 @@ The project created for this app is already configured as above. These steps doc
 1. In the [Firebase console](https://console.firebase.google.com/) create a project.
 2. Add an **Android app** with package name `com.antidoomscroller`.
 3. Download `google-services.json` and place it at `app/google-services.json`.
-4. In **Build → Authentication → Sign-in method**, enable **Email/Password** and **Google**. After Google is enabled, re-download `google-services.json` so it contains the web OAuth client (`default_web_client_id`).
-5. Register your signing certificate SHA-1 (and SHA-256) on the Android app: Firebase console → Project settings → Your apps → Add fingerprint, or `firebase apps:android:sha:create <APP_ID> <SHA1>`. The committed development keystore's fingerprints are already registered on this project.
-6. In **Build → Firestore Database**, create a database (production mode; location close to you). Deploying rules is covered below.
+4. In **Build ΓåÆ Authentication ΓåÆ Sign-in method**, enable **Email/Password** and **Google**. After Google is enabled, re-download `google-services.json` so it contains the web OAuth client (`default_web_client_id`).
+5. Register your signing certificate SHA-1 (and SHA-256) on the Android app: Firebase console -> Project settings -> Your apps -> Add fingerprint, or `firebase apps:android:sha:create <APP_ID> <SHA1>`. The local development keystore fingerprints are registered on this project; your own release keystore must be registered separately.
+6. In **Build ΓåÆ Firestore Database**, create a database (production mode; location close to you). Deploying rules is covered below.
 7. Check the Google Cloud **OAuth consent screen** for the project; publish it (or add test users) if Google blocks real sign-ins while the app is in testing.
 8. Cloud Messaging is enabled by default. For real push notifications, the phone needs Google Play services; without them, requests/grants still sync live while AntiDoomscroller is open, but background push won't arrive.
 9. Cloud Functions for Firebase requires the **Blaze** plan. Usage at two-person scale normally stays within the free allowances, but a billing account must be attached.
@@ -277,13 +307,13 @@ For a release build:
 # output: app\build\outputs\apk\release\app-release.apk
 ```
 
-- With no extra configuration the release build is signed with the committed development keystore, which already has its SHA fingerprints registered in Firebase and works with Google Sign-In.
-- To sign with a production key, set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (or the four GitHub Actions secrets listed in [GitHub Actions — release APK](#github-actions--release-apk)); `app/build.gradle.kts` picks that keystore automatically. Register its SHA-1/SHA-256 in Firebase first.
-- The GitHub Actions workflow builds this release APK for you on every push.
+- Release signing is configured through environment variables: `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. `app/build.gradle.kts` picks that keystore automatically. Register its SHA-1/SHA-256 in Firebase first so Google Sign-In works in that APK.
+- If those variables are not set, a local `assembleRelease` falls back to debug signing (usable for local testing only; not for distribution). The GitHub Actions workflow **requires** the four signing secrets plus `GOOGLE_SERVICES_JSON` and never falls back to a debug-signed release; see [GitHub Actions - release APK](#github-actions--release-apk).
+- The GitHub Actions workflow builds the production-signed release APK from secrets; see [GitHub Actions - release APK](#github-actions--release-apk).
 
 ### 4. Test the live flow on two phones
 
-1. Phone A: sign in with Google or email, **Create household → Focus user**. Copy the invite code or share it.
+1. Phone A: sign in with Google or email, **Create household ΓåÆ Focus user**. Copy the invite code or share it.
 2. Phone B: sign in with a second Google/email account, **Join with a code**, enter the code. Phone B becomes the partner automatically.
 3. Phone A: pick apps, then open **Protection** and enable Usage access + Accessibility.
 4. Phone B: set a short cap on one proposed app and check that **Protection active** appears on Limits (heartbeat arrives within about 20 seconds; usage within about 10 seconds while protection is running).
@@ -305,8 +335,8 @@ adb shell dpm set-device-owner com.antidoomscroller/com.antidoomscroller.admin.F
 - The APK you provision must be the same signing key as the installed build; if you reinstall with a different key, uninstall/re-provision.
 - Open the app as the **Focus user**. Protection should show **Managed Device Owner engine**. The foreground app is still detected by the AccessibilityService for usage counting; the difference is that blocking uses `setPackagesSuspended` and does not need the overlay most of the time.
 - If Device Owner suspension fails for a particular app, that app falls back to the overlay block screen. The partner's health card shows the engine from the heartbeat.
-- **Disable managed mode:** Protection → **Disable managed mode…** (calls `clearDeviceOwnerApp` after confirmation, un-suspending apps). This is a debug/personal-build convenience; a production MDM should use proper deprovisioning.
-- After provisioning, enabling Accessibility still needs to be done on the device (Settings → Accessibility). Setting it via `adb shell settings put` is possible on a test device but not assumed by the app.
+- **Disable managed mode:** Protection ΓåÆ **Disable managed modeΓÇª** (calls `clearDeviceOwnerApp` after confirmation, un-suspending apps). This is a debug/personal-build convenience; a production MDM should use proper deprovisioning.
+- After provisioning, enabling Accessibility still needs to be done on the device (Settings ΓåÆ Accessibility). Setting it via `adb shell settings put` is possible on a test device but not assumed by the app.
 - The Device Owner flow is implemented but was not exercised on a provisioned physical device in this workspace; treat that as the first verification item when you provision your test phone.
 
 ---
@@ -322,7 +352,7 @@ adb shell dpm set-device-owner com.antidoomscroller/com.antidoomscroller.admin.F
 | `rotateInvite` | member before both joined | Replaces the invite code and invalidates the old one. |
 | `proposeApp` | focus | Adds/updates an *inactive* proposal. If partner already activated the app, only the label refreshes; cap and active state are untouched. |
 | `removeProposedApp` | focus | Removes a limit **only while inactive**. An active cap cannot be removed by the focus user. |
-| `setLimit` / `removeLimit` | partner | Activates, edits or removes the cap (1–1440 min). |
+| `setLimit` / `removeLimit` | partner | Activates, edits or removes the cap (1ΓÇô1440 min). |
 | `requestUnlock` | focus | Requires an active cap; one open request per app (hidden pointer avoids composite indexes); 2 h request lifetime; alerts partner. |
 | `issueCode` | partner | For a pending/open request: generates a fresh 6-digit code, stores HMAC-SHA256 hash + 5-min expiry, overwrites/invalidates any previous code, alerts focus that a code is ready (no code in push). Plaintext returns only in this response. |
 | `remoteGrant` | partner | Adds time directly, either against an open request or proactively for any active app cap. No code is generated. Creates the grant and resolves the request if present. |
@@ -330,13 +360,13 @@ adb shell dpm set-device-owner com.antidoomscroller/com.antidoomscroller.admin.F
 | `denyRequest` / `cancelRequest` | partner / focus | Closes an open request and destroys any active code. |
 | `heartbeat` | focus | Stores protection health on the focus device doc (readable by household) and FCM token privately (server-only). Returns server time. |
 | `registerDevice` | either role | Stores the caller's FCM token privately so unlocks/requests can alert them while the app is backgrounded. |
-| `syncUsage` | focus | Publishes today's per-app usage snapshot for partner views. Validates app names, 0–24 h range, and only recent household-timezone day keys. |
+| `syncUsage` | focus | Publishes today's per-app usage snapshot for partner views. Validates app names, 0ΓÇô24 h range, and only recent household-timezone day keys. |
 | `syncClock` | any signed-in | Returns server epoch time for trusted-clock anchoring. |
 
 ### Unlock code properties
 
 - 6 random digits from `crypto.randomInt(0, 1_000_000)`; generated server-side per request.
-- Stored only as `HMAC-SHA256(pepper, householdId:requestId:code)` in `households/{id}/privateCodes/{requestId}` — no client rule allows reading or writing that collection.
+- Stored only as `HMAC-SHA256(pepper, householdId:requestId:code)` in `households/{id}/privateCodes/{requestId}` ΓÇö no client rule allows reading or writing that collection.
 - TTL **5 minutes**; single use; max **5 attempts** per code; after attempts are exhausted the request returns to `PENDING` so the partner can issue a new code or remote-unlock.
 - Per-user failure limit: **12 failed attempts / 15 minutes** across requests, then `resource-exhausted`.
 - Regenerating a code overwrites the stored hash, so the previous code stops working immediately.
@@ -346,7 +376,7 @@ adb shell dpm set-device-owner com.antidoomscroller/com.antidoomscroller.admin.F
 
 ### Remote unlock
 
-- Partner-only. Available from **Requests → Respond with time** or proactively from **Limits → Remote unlock** on any active app.
+- Partner-only. Available from **Requests ΓåÆ Respond with time** or proactively from **Limits ΓåÆ Remote unlock** on any active app.
 - Creates a normal grant in `households/{id}/grants` with `source: "remote"`; the focus device's live Firestore listener updates its cached grants within moments, and the enforcement loop un-suspends / removes the overlay on its next 500 ms tick.
 - If the focus phone is offline, the grant is stored on the server and applies on its next sync. Remote unlock is *not* an SMS/USSD or offline command.
 - The same `5 / 15 / 30 / 60 / rest of day` choices apply. Remote and code grants stack additively for the current day.
@@ -418,10 +448,10 @@ Rules: household doc readable only if `request.auth.uid in resource.data.memberU
 - `compileSdk` / `targetSdk`: 37; `minSdk`: 26; Java/Kotlin target: 17
 - AGP 9.5.3 with built-in Kotlin; Compose BOM 2026.02.01; Material 3; Firebase BoM 34.19.0
 - Google Sign-In: AndroidX Credential Manager 1.6.0 + `com.google.android.libraries.identity.googleid:googleid` 1.1.1 (1.2.x is compiled with Kotlin 2.4 metadata and does not compile under this project's Kotlin 2.2 toolchain)
-- Signing: `keystore/antidoom-debug.keystore` is the committed non-secret development key; production signing comes from `ANDROID_KEYSTORE_*` env vars / GitHub secrets
+- Signing: the local development keystore (`keystore/antidoom-debug.keystore`) is gitignored and never committed; CI release signing comes from `ANDROID_*` GitHub Actions secrets, and `google-services.json` comes from the `GOOGLE_SERVICES_JSON` secret
 - Cloud Functions: Node 22 engine, TypeScript, `firebase-admin` 13, `firebase-functions` v2
 - Fonts: platform sans-serif/sans-serif-black and monospace only (no bundled/download fonts)
-- No Hilt/Room/Navigation dependencies — the app keeps a small single-module architecture (`AppGraph`, `AppRepository`, `LocalStore`, Compose state) to stay easy to audit.
+- No Hilt/Room/Navigation dependencies ΓÇö the app keeps a small single-module architecture (`AppGraph`, `AppRepository`, `LocalStore`, Compose state) to stay easy to audit.
 - `app/src/test/.../PolicyEngineTest.kt` covers exact cap boundaries, additive top-ups, rest-of-day, day/timezone boundaries, cross-app and cross-day isolation, invalid timezone fallback and duration formatting.
 
 ### Manual QA checklist
@@ -437,10 +467,10 @@ Rules: household doc readable only if `request.auth.uid in resource.data.memberU
 - [x] Live Firebase setup for `antidoomscroller-2026`: project created, Android app registered, `app/google-services.json` installed, Email/Password auth live-probed with a temporary account (created then deleted), Google Sign-In provider enabled and web OAuth client generated, Firestore `(default)` created in `asia-south1`, rules/indexes deployed, live sign-in screen verified on the emulator.
 - [x] Google Sign-In UI and client flow: `default_web_client_id` generated; **Continue with Google** shown in the live auth screen; tapping it on the accountless emulator reaches Google Play services and shows the friendly "No Google account..." message without crashing; cancellation shows no error. Verified in both debug and release builds.
 - [x] Release build: `.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease` succeeds, APK is signed with `CN=AntiDoomscroller Debug` (SHA-1/SHA-256 registered in Firebase), installs, and shows the Google/email sign-in screen.
-- [x] GitHub Actions workflow validated: YAML parses, and the identical `testDebugUnitTest assembleRelease` tasks pass locally with the pinned debug keystore fallback. Production signing via `ANDROID_*` secrets is wired but not exercised.
+- [x] GitHub Actions workflow validated: YAML parses; with a locally supplied Firebase config and `ANDROID_*` env vars, the same `testDebugUnitTest assembleRelease` tasks pass and install. The earlier GitHub runs passed before the workflow was switched to mandatory repository secrets.
 - [ ] Real Google-account sign-in on a physical phone (needs a Google account on the device; if Google shows "Access blocked", publish the OAuth consent screen or add test users).
-- [x] GitHub Actions run on GitHub: [run 51649297011](https://github.com/kingslayer008/AntiDoomScroller/actions/runs/51649297011) passed all steps and uploaded the `AntiDoomscroller-release-apk` artifact (release-mode APK signed with the registered development keystore; production-signing secrets are not configured yet).
-- [ ] Production release signing via repository `ANDROID_*` secrets + that keystore's SHA-1 in Firebase — workflow support is in place and was tested locally with environment variables, but no real production key has been added.
+- [ ] GitHub Actions secret-only workflow run: the five repository secrets (`GOOGLE_SERVICES_JSON`, `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are not configured yet. Without them the workflow fails early with an explicit missing-secret message. Earlier green runs (`51648612279`, `51649297011`, `51649787788`) used the now-removed committed config/debug keystore; those commits were rewritten out of `main`.
+- [ ] Production release signing: workflow support is in place and the env-var path was tested locally, but no real production key has been added to GitHub secrets or registered in Firebase beyond the local development key.
 - [ ] Deploy live Cloud Functions - blocked on enabling Blaze billing (see [Current Firebase project](#current-firebase-project-configured)).
 - [ ] Live two-phone household test - after Functions are deployed.
 - [ ] Device Owner provisioning/test - requires a provisioned test phone (the managed path is implemented but was not exercised on Device Owner hardware here).
@@ -457,10 +487,10 @@ Rules: household doc readable only if `request.auth.uid in resource.data.memberU
 | `PERMISSION_DENIED` loading household | Deploy rules: `firebase deploy --only firestore:rules`. Make sure the signed-in UID is in `memberUids` (creator or joined via invite code). Authenticated user with no household should see setup, not a denied listener. |
 | Invite code invalid | Codes are single-use, expire after 24 h, and rotate when a new one is generated. Use the latest code from the waiting screen. |
 | Google button says "No Google account is available on this phone" | Expected on a device/emulator with no Google account. Add a Google account in Android Settings, or use email sign-in. |
-| Google Sign-In says "Access blocked" / app is in testing | Open Google Cloud Console → APIs & Services → OAuth consent screen for `antidoomscroller-2026` and publish the app (**In production**; scopes are email/profile/openid), or add the Gmail address under **Test users**. |
-| Google Sign-In fails with DEVELOPER_ERROR / ApiException 10 in a release or CI APK | The signing certificate's SHA-1 is not registered on the Firebase Android app. Add it in Firebase Project settings → Your apps, or use the pinned development keystore (`keystore/antidoom-debug.keystore`) whose SHA-1/SHA-256 are already registered. Re-download `google-services.json` if you add a new Android OAuth client. |
-| Can't enable Accessibility on a sideloaded APK | App info → three-dot menu → **Allow restricted settings**, then retry. Some OEMs also require disabling "Autostart restrictions" / battery optimization. |
-| Usage stays at 0 or doesn't lock | Protection tab should show Usage access ✓ and Accessibility ✓. Check battery optimization is unrestricted; reopen the app once after granting permissions. Partner health card reports missing permissions and stale check-ins. |
+| Google Sign-In says "Access blocked" / app is in testing | Open Google Cloud Console ΓåÆ APIs & Services ΓåÆ OAuth consent screen for `antidoomscroller-2026` and publish the app (**In production**; scopes are email/profile/openid), or add the Gmail address under **Test users**. |
+| Google Sign-In fails with DEVELOPER_ERROR / ApiException 10 in a release or CI APK | The signing certificate SHA-1 is not registered on the Firebase Android app. Add it in Firebase Project settings -> Your apps. For CI, use the same release keystore whose fingerprints you registered; the local development key only helps local debug builds. Re-download `google-services.json` if you add a new Android OAuth client. |
+| Can't enable Accessibility on a sideloaded APK | App info ΓåÆ three-dot menu ΓåÆ **Allow restricted settings**, then retry. Some OEMs also require disabling "Autostart restrictions" / battery optimization. |
+| Usage stays at 0 or doesn't lock | Protection tab should show Usage access Γ£ô and Accessibility Γ£ô. Check battery optimization is unrestricted; reopen the app once after granting permissions. Partner health card reports missing permissions and stale check-ins. |
 | No background notification | Grant notifications (Android 13+); keep Google Play services available; open the app once after signing in so the FCM token registers. The data-only push is high priority, not a full-screen intent. |
 | App stays suspended after removing Device Owner | Re-run provisioning or clear Device Owner via Protection if available; clearing DO normally un-suspends packages. |
 | Emulator/device clock weirdness after tests | Clear app data to wipe `trusted_clock` and `focus_local_store`, then sign in / enter demo again. |

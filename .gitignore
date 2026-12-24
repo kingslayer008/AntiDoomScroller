@@ -11,15 +11,21 @@ captures/
 # Build outputs are produced by GitHub Actions or local builds, not committed.
 dist/
 
-# Firebase project alias is machine-specific. The Android client config
-# (app/google-services.json) and the non-secret debug keystore are committed so CI
-# can build the live app with working Google Sign-In.
+# Firebase configuration and project aliases — never commit these.
+# Put app/google-services.json locally for builds, or supply it through the
+# GOOGLE_SERVICES_JSON GitHub Actions secret in CI.
+google-services.json
+app/google-services.json
 .firebaserc
 serviceAccount*.json
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
 
-# Optional production signing material (never commit these).
-keystore/release*
+# Signing material — never commit keystores or their passwords.
+keystore/
 *.jks
+*.keystore
 keystore.properties
 
 # Functions

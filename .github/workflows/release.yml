@@ -17,7 +17,9 @@ concurrency:
 
 jobs:
   build:
-    name: Test and assemble release
+    name: Test and assemble signed release
+    # Same-repository PRs can read Actions secrets; fork PRs cannot, so skip them instead of failing.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -40,38 +42,55 @@ jobs:
           sdkmanager --install "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
           yes | sdkmanager --licenses > /dev/null || true
 
-      - name: Prepare signing
-        id: signing
+      # No Firebase config, keystore, or API key is stored in the repository.
+      # All five values below must be configured as GitHub Actions repository secrets.
+      - name: Validate required repository secrets
         env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-            {
-              echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore"
-              echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
-              echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
-              echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
-            } >> "$GITHUB_ENV"
-            echo "signed_with_release_key=true" >> "$GITHUB_OUTPUT"
-            echo "apk_name=AntiDoomscroller-release.apk" >> "$GITHUB_OUTPUT"
-            echo "Using the production release keystore from repository secrets."
-          else
-            echo "signed_with_release_key=false" >> "$GITHUB_OUTPUT"
-            echo "apk_name=AntiDoomscroller-release-debugsigned.apk" >> "$GITHUB_OUTPUT"
-            cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ### Release signing key not configured
-
-          This APK is built in release mode but signed with the repository's non-secret development keystore
-          (`keystore/antidoom-debug.keystore`, SHA-1 already registered in Firebase), so Google Sign-In works.
-          For a production-signed APK, add these repository secrets:
-          `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
-          register that keystore's SHA-1/SHA-256 in Firebase, and re-run the workflow.
-          EOF
+          missing=0
+          for name in GOOGLE_SERVICES_JSON ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing repository secret: $name"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Add the missing secrets under GitHub -> Settings -> Secrets and variables -> Actions."
+            echo "See README.md: GitHub Actions - release APK (required secrets)."
+            exit 1
           fi
+          echo "All required repository secrets are present."
+
+      - name: Write Firebase config and decode release keystore
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          python3 -c 'import json; c=json.load(open("app/google-services.json")); assert c["project_info"]["project_id"] == "antidoomscroller-2026"; assert any(x["client_info"]["android_client_info"]["package_name"] == "com.antidoomscroller" for x in c["client"]); print("google-services.json is valid for com.antidoomscroller")'
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          test -s "$RUNNER_TEMP/release.keystore"
+          echo "Release keystore decoded to runner temp (not committed)."
+
+      - name: Export signing environment for Gradle
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          {
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - name: Unit tests and release build
         run: |
@@ -79,23 +98,27 @@ jobs:
           ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon --stacktrace
 
       - name: Collect APK and checksum
+        id: collect
         run: |
+          set -euo pipefail
           APK="app/build/outputs/apk/release/app-release.apk"
           test -f "$APK"
+          APK_NAME="AntiDoomscroller-release.apk"
           mkdir -p dist
-          cp "$APK" "dist/${{ steps.signing.outputs.apk_name }}"
+          cp "$APK" "dist/$APK_NAME"
           cd dist
-          sha256sum "${{ steps.signing.outputs.apk_name }}" > "${{ steps.signing.outputs.apk_name }}.sha256"
+          sha256sum "$APK_NAME" > "$APK_NAME.sha256"
           ls -lh
-          cat "${{ steps.signing.outputs.apk_name }}.sha256"
+          cat "$APK_NAME.sha256"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: AntiDoomscroller-release-apk
           path: |
-            dist/${{ steps.signing.outputs.apk_name }}
-            dist/${{ steps.signing.outputs.apk_name }}.sha256
+            dist/${{ steps.collect.outputs.apk_name }}
+            dist/${{ steps.collect.outputs.apk_name }}.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -104,6 +127,6 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            dist/${{ steps.signing.outputs.apk_name }}
-            dist/${{ steps.signing.outputs.apk_name }}.sha256
+            dist/${{ steps.collect.outputs.apk_name }}
+            dist/${{ steps.collect.outputs.apk_name }}.sha256
           generate_release_notes: true

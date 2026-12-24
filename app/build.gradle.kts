@@ -9,12 +9,15 @@ if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
 
-// A stable, non-secret development keystore shared by local debug builds and the CI
-// fallback. Its SHA-1/SHA-256 are registered with the Firebase Android app so Google
-// Sign-In works in debug and CI-built APKs. For a production/Play key, set the four
-// ANDROID_KEYSTORE_* environment variables (or GitHub Actions secrets) and register that
-// keystore's SHA-1 in Firebase as well.
+// Optional local development keystore (NEVER committed; keystore/ is gitignored).
+// If present, debug builds use it so Google Sign-In works against the SHA-1 registered
+// for it in Firebase. If absent, Gradle falls back to the standard user-local debug
+// keystore. Release signing requires the four ANDROID_KEYSTORE_* environment variables
+// (supplied as GitHub Actions secrets in CI) and a SHA-1 registered in Firebase.
 val debugKeystore = rootProject.file("keystore/antidoom-debug.keystore")
+val debugKeystorePassword = System.getenv("ANDROID_DEBUG_KEYSTORE_PASSWORD") ?: "android"
+val debugKeyAlias = System.getenv("ANDROID_DEBUG_KEY_ALIAS") ?: "antidoom-debug"
+val debugKeyPassword = System.getenv("ANDROID_DEBUG_KEY_PASSWORD") ?: "android"
 val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
 val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS").orEmpty()
@@ -42,10 +45,13 @@ android {
 
     signingConfigs {
         getByName("debug") {
-            storeFile = debugKeystore
-            storePassword = "android"
-            keyAlias = "antidoom-debug"
-            keyPassword = "android"
+            if (debugKeystore.exists()) {
+                storeFile = debugKeystore
+                storePassword = debugKeystorePassword
+                keyAlias = debugKeyAlias
+                keyPassword = debugKeyPassword
+            }
+            // Otherwise AGP generates/uses the standard user-local debug keystore.
         }
         if (hasReleaseSigning) {
             create("release") {
