@@ -8,7 +8,7 @@ Built with Kotlin + Jetpack Compose on Android, and Firebase Auth + Firestore + 
 >
 > A dedicated Firebase project has now been created and configured for this app — **`antidoomscroller-2026`** — with the Android app registered, Email/Password **and Google Sign-In** enabled, Firestore created in `asia-south1`, and Firestore rules/indexes deployed. `app/google-services.json` is in place and **`dist/AntiDoomscroller-live.apk`** is built with that config (including Google Sign-In). The Google OAuth web client, Android debug SHA-1/SHA-256, and the shared development keystore are configured.
 >
-> **GitHub Actions:** `.github/workflows/release.yml` runs tests and builds a signed release APK on pushes/PRs/manual dispatch, uploading it as the `AntiDoomscroller-release-apk` artifact and publishing a GitHub Release for `v*` tags. See **[GitHub Actions — release APK](#github-actions--release-apk)**.
+> **GitHub Actions:** `.github/workflows/release.yml` runs tests and builds a signed release APK on pushes/PRs/manual dispatch, uploading it as the `AntiDoomscroller-release-apk` artifact and publishing a GitHub Release for `v*` tags. The first pushed workflow run passed and uploaded the APK — see **[GitHub Actions — release APK](#github-actions--release-apk)**.
 >
 > **One live step remains:** Cloud Functions require the **Blaze** plan. Until Blaze is enabled and `firebase deploy --only functions` succeeds, live sign-in works but creating/joining a household shows a backend error. See **[Current Firebase project](#current-firebase-project-configured)** for the exact remaining command. A real Google-account sign-in and Device Owner provisioning on physical hardware are also still yours to run.
 
@@ -212,7 +212,9 @@ To use a production release key:
 - Add the four `ANDROID_*` secrets in GitHub → Settings → Secrets and variables → Actions.
 - For local release builds, set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` before `.\gradlew.bat :app:assembleRelease`.
 
-The workflow has not run on GitHub yet from this workspace (it is created here for the next push); it was validated by YAML parsing and by running the same `testDebugUnitTest assembleRelease` Gradle tasks locally, signing and installing the resulting APK on the API 37 emulator.
+**Verified on GitHub:** [run 51648612279](https://github.com/kingslayer008/AntiDoomScroller/actions/runs/51648612279) (commit `5d6ea42`) passed every step — JDK 21, Android SDK setup, unit tests, `assembleRelease`, APK collection and artifact upload. It produced artifact **`AntiDoomscroller-release-apk`** (about 13.6 MB zipped; file `AntiDoomscroller-release-debugsigned.apk`, because no production signing secrets are configured yet). Download it from the run page's Artifacts section. The same Gradle tasks, signing fallback, install and Google Sign-In button were also verified locally on the API 37 emulator.
+
+The first run failed in the old `setup-android@v3` step; the workflow now pins current action majors (see below). Repository `ANDROID_*` signing secrets are not configured, so only the fallback signing path has run on GitHub; the production-secret path was exercised locally by setting the same environment variables.
 
 ---
 
@@ -437,7 +439,8 @@ Rules: household doc readable only if `request.auth.uid in resource.data.memberU
 - [x] Release build: `.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease` succeeds, APK is signed with `CN=AntiDoomscroller Debug` (SHA-1/SHA-256 registered in Firebase), installs, and shows the Google/email sign-in screen.
 - [x] GitHub Actions workflow validated: YAML parses, and the identical `testDebugUnitTest assembleRelease` tasks pass locally with the pinned debug keystore fallback. Production signing via `ANDROID_*` secrets is wired but not exercised.
 - [ ] Real Google-account sign-in on a physical phone (needs a Google account on the device; if Google shows "Access blocked", publish the OAuth consent screen or add test users).
-- [ ] GitHub Actions execution on GitHub and production release signing — happens on the next push / after adding `ANDROID_*` secrets.
+- [x] GitHub Actions run on GitHub: [run 51648612279](https://github.com/kingslayer008/AntiDoomScroller/actions/runs/51648612279) passed all steps and uploaded the `AntiDoomscroller-release-apk` artifact (release-mode APK signed with the registered development keystore; production-signing secrets are not configured yet).
+- [ ] Production release signing via repository `ANDROID_*` secrets + that keystore's SHA-1 in Firebase — workflow support is in place and was tested locally with environment variables, but no real production key has been added.
 - [ ] Deploy live Cloud Functions - blocked on enabling Blaze billing (see [Current Firebase project](#current-firebase-project-configured)).
 - [ ] Live two-phone household test - after Functions are deployed.
 - [ ] Device Owner provisioning/test - requires a provisioned test phone (the managed path is implemented but was not exercised on Device Owner hardware here).
