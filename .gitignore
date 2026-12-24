@@ -1,0 +1,33 @@
+# Local Android / Gradle
+local.properties
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+*.iml
+.idea/
+
+# Build outputs are produced by GitHub Actions or local builds, not committed.
+dist/
+
+# Firebase project alias is machine-specific. The Android client config
+# (app/google-services.json) and the non-secret debug keystore are committed so CI
+# can build the live app with working Google Sign-In.
+.firebaserc
+serviceAccount*.json
+
+# Optional production signing material (never commit these).
+keystore/release*
+*.jks
+keystore.properties
+
+# Functions
+functions/node_modules/
+functions/lib/
+functions/.env*
+
+# Local output and logs
+.artifacts/
+*.log
+.DS_Store

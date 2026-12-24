@@ -1,0 +1,62 @@
+rules_version = '2';
+
+// AntiDoomscroller: clients may read their own household's data, never write it.
+// Every mutation (limits, requests, codes, grants, usage, device health) goes through
+// Cloud Functions using the Admin SDK. All secret-bearing collections are denied.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function memberOf(householdId) {
+      return signedIn()
+        && request.auth.uid in get(/databases/$(database)/documents/households/$(householdId)).data.memberUids;
+    }
+
+    match /households/{householdId} {
+      // Queries must constrain membership, e.g. where('memberUids', 'array-contains', uid).
+      allow read: if signedIn() && request.auth.uid in resource.data.memberUids;
+      allow write: if false;
+
+      match /limits/{packageName} {
+        allow read: if memberOf(householdId);
+        allow write: if false;
+      }
+
+      // Request documents deliberately contain no code or code hash.
+      match /unlockRequests/{requestId} {
+        allow read: if memberOf(householdId);
+        allow write: if false;
+      }
+
+      match /grants/{grantId} {
+        allow read: if memberOf(householdId);
+        allow write: if false;
+      }
+
+      match /usage/{dayKey} {
+        allow read: if memberOf(householdId);
+        allow write: if false;
+      }
+
+      match /devices/{deviceId} {
+        allow read: if memberOf(householdId);
+        allow write: if false;
+      }
+
+      // privateCodes, privateTokens, openRequests and anything else under a household
+      // are server-only.
+      match /{document=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // inviteCodes/{code}, _server/config, _rateLimits/{uid}, _userHouseholds/{uid}
+    // and every unlisted path are server-only.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

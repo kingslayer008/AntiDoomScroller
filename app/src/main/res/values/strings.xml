@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">AntiDoomscroller</string>
+    <string name="accessibility_service_label">AntiDoomscroller app blocker</string>
+    <string name="accessibility_service_description">Detects when an app with an active daily limit is open and shows a block screen once that limit is reached. It does not read screen content or collect what you type.</string>
+    <string name="device_admin_label">AntiDoomscroller device manager</string>
+    <string name="device_admin_description">Allows managed-device enforcement: temporarily suspends limited apps after their daily limit is reached and blocks casual uninstall.</string>
+</resources>
