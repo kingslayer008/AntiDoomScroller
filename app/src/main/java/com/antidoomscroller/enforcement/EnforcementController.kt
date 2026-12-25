@@ -28,6 +28,8 @@ interface OverlayHost {
     fun showBlockOverlay(info: BlockInfo)
     fun hideBlockOverlay()
     fun launchRequestScreen(packageName: String, appLabel: String)
+    fun currentPictureInPicturePackages(): Set<String>
+    fun blockPictureInPicture(packageName: String): Boolean
 }
 
 /**
@@ -174,20 +176,34 @@ class EnforcementController(
 
         val fg = foregroundPackage
         val fgLimit = fg?.let { limitByPackage[it] }
+        val pipPackages = host?.currentPictureInPicturePackages().orEmpty()
+        val pipLimits = pipPackages.mapNotNull { limitByPackage[it] }.distinctBy { it.packageName }
 
         if (!interactive) {
             // Still reconcile managed suspensions below, but do not count usage or show UI.
-        } else if (fg == null || fgLimit == null) {
-            lastAccountedPackage = null
-            hideOverlay()
-        } else if (overlayAttached && overlayPackage == fg) {
-            // Already blocked; time spent looking at the block screen is not app usage.
             lastAccountedPackage = null
         } else {
-            if (lastAccountedPackage == fg && deltaMs > 0L) {
-                store.addUsage(fg, deltaMs, clock.nowMs())
+            // Foreground time is charged to the foreground limit unless our block screen is up.
+            val foregroundCharged = fg != null && fgLimit != null &&
+                !(overlayAttached && overlayPackage == fg)
+            if (foregroundCharged) {
+                if (lastAccountedPackage == fg && deltaMs > 0L) {
+                    store.addUsage(fg, deltaMs, clock.nowMs())
+                }
+                lastAccountedPackage = fg
+            } else {
+                lastAccountedPackage = null
             }
-            lastAccountedPackage = fg
+            // A PiP window keeps the limited app visible while another app is in the foreground,
+            // so it must keep consuming allowance instead of becoming an unlimited bypass.
+            if (deltaMs > 0L && pipLimits.isNotEmpty()) {
+                val now = clock.nowMs()
+                for (limit in pipLimits) {
+                    if (limit.packageName != fg) {
+                        store.addUsage(limit.packageName, deltaMs, now)
+                    }
+                }
+            }
         }
 
         val usage = store.usage.value.apps
@@ -207,12 +223,26 @@ class EnforcementController(
             clearStaleSuspensionWithoutOwner()
         }
 
+        // A limited app's PiP window is closed as soon as its cap is reached, even while
+        // another app is in the foreground or the screen is locked. Managed mode also does
+        // this in case suspension did not tear down the pinned task immediately.
+        host?.let { activeHost ->
+            for (limit in pipLimits) {
+                if (lockedNow(limit)) {
+                    activeHost.blockPictureInPicture(limit.packageName)
+                }
+            }
+        }
+
         if (!interactive) {
             hideOverlay()
             return
         }
 
-        if (fg == null || fgLimit == null) return
+        if (fg == null || fgLimit == null) {
+            hideOverlay()
+            return
+        }
         if (!lockedNow(fgLimit)) {
             hideOverlay()
             return
@@ -242,9 +272,9 @@ class EnforcementController(
             engine = ENGINE_OVERLAY,
         )
         if (!overlayAttached || overlayPackage != fgLimit.packageName) {
-            val activeHost = host
-            if (activeHost != null) {
-                activeHost.showBlockOverlay(info)
+            val overlayHost = host
+            if (overlayHost != null) {
+                overlayHost.showBlockOverlay(info)
                 overlayAttached = true
                 overlayPackage = fgLimit.packageName
                 lastAccountedPackage = null

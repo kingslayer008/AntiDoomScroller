@@ -17,6 +17,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -41,6 +42,7 @@ class FocusAccessibilityService : AccessibilityService(), OverlayHost {
 
     private var imePackagesCache: Set<String> = emptySet()
     private var imeCacheAtMs: Long = 0L
+    private var lastPipPackages: Set<String> = emptySet()
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -55,10 +57,11 @@ class FocusAccessibilityService : AccessibilityService(), OverlayHost {
         super.onServiceConnected()
         AppGraph.init(application)
         serviceInfo = serviceInfo?.apply {
-            eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             notificationTimeout = 100
-            flags = AccessibilityServiceInfo.DEFAULT
+            flags = AccessibilityServiceInfo.DEFAULT or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         }
         AppGraph.controller.attachHost(this)
         // If Android re-bound us while an app was already open, recover the foreground package;
@@ -66,6 +69,8 @@ class FocusAccessibilityService : AccessibilityService(), OverlayHost {
         UsageReconciler.latestResumedPackage(this, 60_000L)?.let {
             AppGraph.controller.onForegroundPackage(it)
         }
+        lastPipPackages = currentPictureInPicturePackages()
+        if (lastPipPackages.isNotEmpty()) AppGraph.controller.nudge()
         if (!receiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
@@ -78,7 +83,14 @@ class FocusAccessibilityService : AccessibilityService(), OverlayHost {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            // A PiP window can enter/leave without a normal foreground-app change.
+            notifyIfPictureInPictureChanged()
+            return
+        }
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        notifyIfPictureInPictureChanged()
         val pkg = event.packageName?.toString() ?: return
         val className = event.className?.toString().orEmpty()
 
@@ -109,6 +121,56 @@ class FocusAccessibilityService : AccessibilityService(), OverlayHost {
     }
 
     override fun onInterrupt() = Unit
+
+    override fun currentPictureInPicturePackages(): Set<String> {
+        val result = mutableSetOf<String>()
+        try {
+            for (window in windows.orEmpty()) {
+                if (!window.isInPictureInPictureMode) continue
+                val root = window.root ?: continue
+                try {
+                    root.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { result += it }
+                } finally {
+                    @Suppress("DEPRECATION")
+                    root.recycle()
+                }
+            }
+        } catch (_: Exception) {
+            // Window list can disappear mid-query; polling/events recover on the next pass.
+        }
+        return result
+    }
+
+    override fun blockPictureInPicture(packageName: String): Boolean {
+        try {
+            for (window in windows.orEmpty()) {
+                if (!window.isInPictureInPictureMode) continue
+                val root = window.root ?: continue
+                try {
+                    if (root.packageName?.toString() != packageName) continue
+                    // Android exposes ACTION_DISMISS on the PiP window root. It closes PiP even
+                    // when another app owns the foreground. Expanding to fullscreen is the
+                    // fallback: the app then hits the normal full-screen block overlay.
+                    if (root.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) return true
+                    if (root.performAction(AccessibilityNodeInfo.ACTION_EXPAND)) return true
+                } finally {
+                    @Suppress("DEPRECATION")
+                    root.recycle()
+                }
+            }
+        } catch (_: Exception) {
+            // Retry on the next enforcement tick.
+        }
+        return false
+    }
+
+    private fun notifyIfPictureInPictureChanged() {
+        val nowPip = currentPictureInPicturePackages()
+        if (nowPip != lastPipPackages) {
+            lastPipPackages = nowPip
+            AppGraph.controller.nudge()
+        }
+    }
 
     override fun onDestroy() {
         hideBlockOverlay()
