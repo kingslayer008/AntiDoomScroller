@@ -241,10 +241,10 @@ Local runtime check: `npm run dev` (Wrangler/workerd) + create-household smoke t
 
 ## Releases and GitHub Actions
 
-- **Latest release:** [v0.3.0](https://github.com/kingslayer008/AntiDoomscroller/releases/tag/v0.3.0) - security-hardened APK with the cap-epoch top-up fix and R8 shrinking, built by GitHub Actions (tag workflow run `51752347241` passed; main run `51752323358` passed).
-  - Asset `AntiDoomscroller-release.apk`, versionCode `3`, versionName `0.3.0`, signed with the release key (`CN=AntiDoomscroller`, SHA-1 `50:00:86:54:4D:E6:44:B7:51:BA:E8:79:AA:1F:A0:7A:7E:CB:B2:6F`).
-  - SHA-256: `842959eda95edd913f73e9d9817e862438040549478260909359ee6960715aa0` (downloaded from the release and re-hashed to verify).
-- **Earlier releases:** v0.2.0 was the first Worker-backed build (no security hardening); v0.1.0 used Firebase Cloud Functions and requires Blaze. Use v0.3.0.
+- **Latest release:** [v0.3.1](https://github.com/kingslayer008/AntiDoomscroller/releases/tag/v0.3.1) - security-hardened APK with the cap-epoch top-up fix, R8 shrinking, and the restored Google Sign-In button, built by GitHub Actions (tag workflow run `51754675776` passed; main run `51754670039` passed).
+  - Asset `AntiDoomscroller-release.apk`, versionCode `4`, versionName `0.3.1`, signed with the release key (`CN=AntiDoomscroller`, SHA-1 `50:00:86:54:4D:E6:44:B7:51:BA:E8:79:AA:1F:A0:7A:7E:CB:B2:6F`).
+  - SHA-256: `9d638460183ecf1df54c2e2194ba32ee45b77e826280e0ad4c208a4af36ba010` (downloaded from the release and re-hashed to verify; published APK contains `string/default_web_client_id` and shows **Continue with Google** on launch).
+- **Earlier releases:** v0.3.0 (versionCode `3`) had the hardening and epoch fix but R8 resource shrinking removed `default_web_client_id`, hiding Google Sign-In - do not use it. v0.2.0 was the first Worker-backed build (no security hardening); v0.1.0 used Firebase Cloud Functions and requires Blaze. Use v0.3.1.
 - Workflow: `.github/workflows/release.yml` — on push/PR/manual run: installs Temurin JDK 21 + Android SDK 37, validates the five secrets, writes `app/google-services.json`, decodes the release keystore, runs `:app:testDebugUnitTest :app:assembleRelease`, uploads artifact **`AntiDoomscroller-release-apk`** and, for `v*` tags, publishes a GitHub Release.
 - **Cloudflare Worker deployment is manual** (`cd worker && npm run deploy`). If you later want CI deployment, add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub secrets and a small workflow using `cloudflare/wrangler-action`.
 
