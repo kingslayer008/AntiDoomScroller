@@ -43,3 +43,6 @@ worker/.dev.vars
 worker/.dev.vars.*
 worker/.wrangler/
 worker/node_modules/
+
+# Local tool configuration
+opencode.json
