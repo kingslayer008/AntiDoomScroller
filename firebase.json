@@ -1,11 +1,4 @@
 {
-  "functions": {
-    "source": "functions",
-    "codebase": "default",
-    "predeploy": [
-      "npm --prefix \"$RESOURCE_DIR\" run build"
-    ]
-  },
   "firestore": {
     "database": "(default)",
     "location": "asia-south1",
@@ -15,9 +8,6 @@
   "emulators": {
     "auth": {
       "port": 9099
-    },
-    "functions": {
-      "port": 5001
     },
     "firestore": {
       "port": 8080

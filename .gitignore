@@ -37,3 +37,9 @@ functions/.env*
 .artifacts/
 *.log
 .DS_Store
+
+# Cloudflare Worker local secrets/state
+worker/.dev.vars
+worker/.dev.vars.*
+worker/.wrangler/
+worker/node_modules/

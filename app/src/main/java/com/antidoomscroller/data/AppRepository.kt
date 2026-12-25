@@ -29,9 +29,9 @@ import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.antidoomscroller.backend.BackendApiException
+import com.antidoomscroller.backend.BackendClient
 import com.google.firebase.firestore.Query
-import com.google.firebase.functions.FirebaseFunctions
-import com.google.firebase.functions.FirebaseFunctionsException
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +40,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.ZoneId
@@ -65,8 +67,6 @@ class AppRepository(
 
     private val auth: FirebaseAuth? = if (firebaseReady) FirebaseAuth.getInstance() else null
     private val db: FirebaseFirestore? = if (firebaseReady) FirebaseFirestore.getInstance() else null
-    private val functions: FirebaseFunctions? =
-        if (firebaseReady) FirebaseFunctions.getInstance(REGION) else null
 
     private val _session = kotlinx.coroutines.flow.MutableStateFlow<SessionState>(SessionState.Loading)
     val session = _session
@@ -1059,24 +1059,31 @@ class AppRepository(
     }
 
     private suspend fun callFunction(name: String, data: Map<String, Any>): Map<*, *> {
-        val callable = (functions ?: throw UserFacingException("Firebase is not configured in this build."))
-            .getHttpsCallable(name)
-        val result = callable.call(data).awaitResult()
-        return result.data as? Map<*, *> ?: emptyMap<String, Any>()
+        val firebaseAuth = auth ?: throw UserFacingException("Firebase is not configured in this build.")
+        val user = firebaseAuth.currentUser ?: throw UserFacingException("Sign in first.")
+        val token = user.getIdToken(false).awaitResult().token
+            ?: throw UserFacingException("Sign in first.")
+        return try {
+            withContext(Dispatchers.IO) { BackendClient.call(name, data, token) }
+        } catch (e: BackendApiException) {
+            if (e.statusCode == 401) {
+                // Token may have expired or been revoked; refresh once and retry.
+                val fresh = firebaseAuth.currentUser?.getIdToken(true)?.awaitResult()?.token
+                    ?: throw UserFacingException("Sign in first.")
+                withContext(Dispatchers.IO) { BackendClient.call(name, data, fresh) }
+            } else {
+                throw e
+            }
+        }
     }
 
     private fun readError(error: Throwable): String = when (error) {
         is UserFacingException -> error.message ?: "Something went wrong."
-        is FirebaseFunctionsException -> when (error.code) {
-            FirebaseFunctionsException.Code.UNAVAILABLE ->
-                "Can't reach the unlock service. Check your connection and try again."
-            FirebaseFunctionsException.Code.DEADLINE_EXCEEDED ->
-                "The unlock service took too long. Try again."
-            FirebaseFunctionsException.Code.INTERNAL ->
-                "The backend returned an error. Are the Cloud Functions deployed?"
-            else -> error.message?.takeIf { it.isNotBlank() && it != "INTERNAL" }
-                ?: "The request could not be completed."
+        is BackendApiException -> when (error.statusCode) {
+            401 -> "Sign in again to continue."
+            else -> error.message?.takeIf { it.isNotBlank() } ?: "The request could not be completed."
         }
+        is IOException -> "Can't reach the unlock service. Check your connection and try again."
         is FirebaseAuthException -> when (error.errorCode) {
             "ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD", "ERROR_USER_NOT_FOUND" ->
                 "Email or password is incorrect."
@@ -1198,7 +1205,6 @@ class AppRepository(
     }
 
     companion object {
-        const val REGION = "asia-south1"
         const val CODE_TTL_MS = 5 * 60 * 1000L
         const val REQUEST_TTL_MS = 2 * 60 * 60 * 1000L
         const val MAX_DAILY_MINUTES = 1440

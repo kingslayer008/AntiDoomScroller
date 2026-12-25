@@ -1,0 +1,12 @@
+name = "antidoomscroller-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-25"
+workers_dev = true
+preview_urls = false
+
+[vars]
+FIREBASE_PROJECT_ID = "antidoomscroller-2026"
+
+# Secret (set with `npx wrangler secret put FIREBASE_SERVICE_ACCOUNT_BASE64`):
+# FIREBASE_SERVICE_ACCOUNT_BASE64 = base64(service-account JSON) for Firestore + FCM.
+# For local development put both values in `.dev.vars` (gitignored).
