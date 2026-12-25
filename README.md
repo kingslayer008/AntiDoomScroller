@@ -208,7 +208,9 @@ Local runtime check: `npm run dev` (Wrangler/workerd) + create-household smoke t
 
 ## Releases and GitHub Actions
 
-- **Latest release:** [v0.2.0](https://github.com/kingslayer008/AntiDoomScroller/releases/tag/v0.2.0) — APK built by GitHub Actions with the Worker backend.
+- **Latest release:** [v0.2.0](https://github.com/kingslayer008/AntiDoomScroller/releases/tag/v0.2.0) — APK built by GitHub Actions with the Worker backend (tag workflow run `51735009720` passed; main run `51734988466` passed).
+  - Asset `AntiDoomscroller-release.apk`, versionCode `2`, versionName `0.2.0`, signed with the release key (`CN=AntiDoomscroller`, SHA-1 `50:00:86:54:4D:E6:44:B7:51:BA:E8:79:AA:1F:A0:7A:7E:CB:B2:6F`).
+  - SHA-256: `b6af1c5e6d7597516ce665fed90efc7b33980a0e6e8e78cb6cdf25a3215b70ed` (downloaded from the release and re-hashed to verify).
 - **Earlier release:** v0.1.0 used Firebase Cloud Functions; do not use it without Blaze. It is superseded by v0.2.0.
 - Workflow: `.github/workflows/release.yml` — on push/PR/manual run: installs Temurin JDK 21 + Android SDK 37, validates the five secrets, writes `app/google-services.json`, decodes the release keystore, runs `:app:testDebugUnitTest :app:assembleRelease`, uploads artifact **`AntiDoomscroller-release-apk`** and, for `v*` tags, publishes a GitHub Release.
 - **Cloudflare Worker deployment is manual** (`cd worker && npm run deploy`). If you later want CI deployment, add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub secrets and a small workflow using `cloudflare/wrangler-action`.
