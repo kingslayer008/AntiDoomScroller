@@ -12,8 +12,8 @@ An Android app for daily app limits with a human key holder. The **focus user** 
 - **Firebase project:** `antidoomscroller-2026` on Spark — Email/Password + Google Sign-In enabled, Firestore `(default)` in `asia-south1`, Firestore rules/indexes deployed.
 - **Worker backend tests:** **110/110** checks pass both in-process and over HTTPS against the deployed Worker, using real Firebase Auth tokens, Firestore, and the Firebase service account. They include live Firestore security-rules checks, invite brute-force throttling, browser-origin/body-size rejection, cap-epoch behavior, and security headers. Test accounts and documents are deleted afterwards.
 - **Workers runtime:** verified with `wrangler dev` (local `workerd`) against live Firebase, plus a live Android-app test: signed in, created a household through the Worker, received an invite code, then cleaned up.
-- **Android app:** version `0.3.1` calls the Worker for backend operations and includes the security hardening below (R8 shrinking, app-wide FLAG_SECURE, overlay-tap protection, system-CA-only TLS, no backups, sign-out guard, 8-char passwords). Google Sign-In uses AndroidX Credential Manager; email/password and Google sign-in both work. Demo mode and the overlay/Device Owner enforcement engines are unchanged.
-- **Release:** `v0.3.1` is built and published by GitHub Actions as `AntiDoomscroller-release.apk` (signed with the release keystore whose SHA-1/SHA-256 are registered in Firebase). `v0.3.0` was the first hardened release but R8 resource shrinking accidentally removed the Google web-client string behind the dynamic lookup, hiding the Google button; v0.3.1 keeps it with `res/raw/keep.xml`. `v0.2.0` was the first Worker-backed release; `v0.1.0` used Firebase Cloud Functions and is obsolete.
+- **Android app:** version `0.3.2` calls the Worker for backend operations and includes the security hardening below (R8 shrinking, app-wide FLAG_SECURE, overlay-tap protection, system-CA-only TLS, no backups, sign-out guard, 8-char passwords, picture-in-picture enforcement). Google Sign-In uses AndroidX Credential Manager; email/password and Google sign-in both work. Demo mode and the overlay/Device Owner enforcement engines are unchanged.
+- **Release:** `v0.3.2` is built and published by GitHub Actions as `AntiDoomscroller-release.apk` (signed with the release keystore whose SHA-1/SHA-256 are registered in Firebase). `v0.3.2` closes the picture-in-picture bypass and counts PiP time against the limit. `v0.3.1` restored the Google button hidden by R8 resource shrinking in `v0.3.0` with `res/raw/keep.xml`. `v0.2.0` was the first Worker-backed release; `v0.1.0` used Firebase Cloud Functions and is obsolete.
 - **Secrets:** none are tracked in git. `google-services.json`, keystores, `.dev.vars`, and service-account JSON are gitignored; CI reads its copies from encrypted GitHub Actions secrets.
 
 > Earlier history contained `app/google-services.json` and a development keystore; both were purged from the rewritten `main` history on 2026-12-25. The Firebase client API key was briefly exposed there: restrict/rotate it in Google Cloud Console if you want to treat it as compromised (API restrictions: Identity Toolkit, Firestore, FCM; Android app restriction: `com.antidoomscroller` + signing SHA-1).
@@ -41,6 +41,7 @@ An Android app for daily app limits with a human key holder. The **focus user** 
 - **Backups/transfer disabled:** `allowBackup=false`, `fullBackupContent=false`, and `data_extraction_rules.xml` excludes all domains from cloud backup and device-to-device transfer.
 - **Sign-out guard:** a live-household focus user cannot sign out while any active limit exists ("Ask your partner to remove active limits before signing out"). This closes an in-app one-tap enforcement bypass (clearing app data/uninstalling remains a detectable bypass covered by partner health alerts).
 - **Password minimum 8 characters** in the sign-up form (Firebase's server-side default remains the hard floor; configure a stricter Firebase Auth password policy in the console for server-enforced length/complexity).
+- **Picture-in-picture cannot bypass limits:** the AccessibilityService also listens for `TYPE_WINDOWS_CHANGED` and `TYPE_WINDOW_STATE_CHANGED` and polls `AccessibilityWindowInfo.isInPictureInPictureMode()`. PiP time is charged to the limited app even while another app is foreground, and once the cap is reached the service invokes `ACTION_DISMISS` on the PiP window root (with `ACTION_EXPAND` as fallback so the normal block overlay takes over). Window-content capability is used only to read the PiP root package name and perform that action - the service does not traverse nodes, read text, or collect keystrokes.
 - **Notifications** are marked `VISIBILITY_PRIVATE` so content is hidden on secure lock screens.
 - **Release hardening:** R8 code shrinking/obfuscation + resource shrinking enabled; release APK shrank from ~14.5 MB to ~3.3 MB. Verified live on API 37 after R8 + hardening (sign-in → Create household via Worker → invite screen). `app/src/main/res/raw/keep.xml` explicitly keeps the Google Services-generated `default_web_client_id` string, which is looked up dynamically so builds without `google-services.json` still compile; without this keep rule resource shrinking removes it and hides **Continue with Google** (the v0.3.0 regression fixed in v0.3.1).
 - **No secrets in git:** config, keystores, `.dev.vars`, `.firebaserc`, and `opencode.json` are untracked/gitignored; history was rewritten to purge earlier accidental config/key commits.
@@ -112,9 +113,9 @@ Changing a cap previously left older grants in `effectiveLimit = base + all toda
 - **Two roles:** focus user and accountability partner; invite-code pairing; single-use 24 h codes.
 - **Limits:** per-app daily cap (1 min–24 h); focus proposes apps, partner activates/edits/removes caps; focus cannot change active limits.
 - **Enforcement engines:**
-  - **Overlay (standard):** AccessibilityService watches foreground window changes; at the cap a full-screen `TYPE_ACCESSIBILITY_OVERLAY` block screen covers the app. Usage-access permission supplies foreground-time reconciliation. The service does not read screen content.
+  - **Overlay (standard):** AccessibilityService watches foreground window changes and PiP window state; at the cap a full-screen `TYPE_ACCESSIBILITY_OVERLAY` block screen covers the app, and PiP windows of limited apps are dismissed as soon as the cap is reached. Usage-access permission supplies foreground-time reconciliation. Window-content capability is used only for the PiP window root package name and dismiss/expand action; text and node contents are never read.
   - **Managed Device Owner:** when provisioned, Android's `setPackagesSuspended` suspends limited apps at the cap, including apps not open, and un-suspends on grant or daily reset. The partner sees the engine in protection health.
-- **Usage:** foreground-only counting while screen is on and unlocked; daily bucket in household timezone; local usage persisted for offline enforcement; partner sees synced summaries.
+- **Usage:** foreground counting while screen is on and unlocked, plus time while a limited app is visible in a PiP window (even if another app is in the foreground); daily bucket in household timezone; local usage persisted for offline enforcement; partner sees synced summaries.
 - **Unlock choices:** **+5, +15, +30, +60 minutes or rest of day**. Top-ups count only against the **cap epoch** they were issued under: editing or removing a cap clears old top-ups from the effective allowance and invalidates outstanding codes, so re-adding or changing a limit never carries stale top-ups forward.
 - **Unlock methods:**
   - **One-time code:** 6 random digits, valid 5 min, single use, max 5 attempts, per-user failure rate limit. Stored only as HMAC-SHA256(pepper, household:request:code) in server-only Firestore; plaintext exists only in the partner's code dialog (with `FLAG_SECURE`). Generating a new code invalidates the old one.
@@ -207,13 +208,13 @@ Local runtime check: `npm run dev` (Wrangler/workerd) + create-household smoke t
 - **Google Sign-In:** `AuthScreen` shows **Continue with Google**; `GetGoogleIdOption` with server client ID from generated `default_web_client_id`; returns a Google ID token to Firebase Auth. `googleid` is pinned to `1.1.1` because 1.2.x requires Kotlin 2.4 metadata while this project uses Kotlin 2.2.
 - **Release/CI:** `.github/workflows/release.yml` uses five repository secrets: `GOOGLE_SERVICES_JSON`, `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Missing secrets fail the job early. Production-signed APKs are uploaded as artifact `AntiDoomscroller-release-apk` (file `AntiDoomscroller-release.apk`); `v*` tags also publish a GitHub Release.
 - Local release signing uses the gitignored release keystore at `keystore/release.jks` with its passwords in `keystore/keystore.properties`; SHA-1 `50:00:86:54:4D:E6:44:B7:51:BA:E8:79:AA:1F:A0:7A:7E:CB:B2:6F` and SHA-256 `44:B2:B4:F4:EB:F1:5B:09:FC:46:05:5D:62:DB:E0:00:99:A8:FC:08:03:D7:62:B0:D0:8B:87:F1:22:32:02:99` are registered in Firebase. Back this keystore up securely; future releases need it (or update the GitHub signing secrets and register the new SHA).
-- Local debug/release builds with the ignored `app/google-services.json` and keystore: `.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease` (set `JAVA_HOME` to Android Studio's JBR). Unit tests: 9/9 pass.
+- Local debug/release builds with the ignored `app/google-services.json` and keystore: `.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease` (set `JAVA_HOME` to Android Studio's JBR). Unit tests: 10/10 pass.
 - The APK does **not** need the service-account secret; only the Worker holds it.
 
 ### Enforcement details
 
 - Daily bucket uses household timezone; `TrustedClock` anchors to server time via Worker `serverTime` responses, then uses `elapsedRealtime`; moving the device clock backwards cannot reset the local day bucket.
-- Overlay: `TYPE_ACCESSIBILITY_OVERLAY` block screen hosted by the AccessibilityService; removed on screen-off without forgetting the underlying app; IME/System UI events ignored while blocked; foreground recovery via UsageStats events after service re-binds.
+- Overlay: `TYPE_ACCESSIBILITY_OVERLAY` block screen hosted by the AccessibilityService; removed on screen-off without forgetting the underlying app; IME/System UI events ignored while blocked; foreground recovery via UsageStats events after service re-binds. PiP windows are detected across windows/events (with polling each enforcement tick), charged as usage, and closed with `ACTION_DISMISS` at the cap; `ACTION_EXPAND` is the fallback.
 - Device Owner: suspend/un-suspend limited packages with `DevicePolicyManager.setPackagesSuspended`; disable via Protection → Disable managed mode. Provision with `adb shell dpm set-device-owner com.antidoomscroller/com.antidoomscroller.admin.FocusDeviceAdminReceiver` on a fresh/reset test phone (not runtime-tested on physical hardware here).
 
 ---
@@ -241,10 +242,10 @@ Local runtime check: `npm run dev` (Wrangler/workerd) + create-household smoke t
 
 ## Releases and GitHub Actions
 
-- **Latest release:** [v0.3.1](https://github.com/kingslayer008/AntiDoomscroller/releases/tag/v0.3.1) - security-hardened APK with the cap-epoch top-up fix, R8 shrinking, and the restored Google Sign-In button, built by GitHub Actions (tag workflow run `51754675776` passed; main run `51754670039` passed).
-  - Asset `AntiDoomscroller-release.apk`, versionCode `4`, versionName `0.3.1`, signed with the release key (`CN=AntiDoomscroller`, SHA-1 `50:00:86:54:4D:E6:44:B7:51:BA:E8:79:AA:1F:A0:7A:7E:CB:B2:6F`).
-  - SHA-256: `9d638460183ecf1df54c2e2194ba32ee45b77e826280e0ad4c208a4af36ba010` (downloaded from the release and re-hashed to verify; published APK contains `string/default_web_client_id` and shows **Continue with Google** on launch).
-- **Earlier releases:** v0.3.0 (versionCode `3`) had the hardening and epoch fix but R8 resource shrinking removed `default_web_client_id`, hiding Google Sign-In - do not use it. v0.2.0 was the first Worker-backed build (no security hardening); v0.1.0 used Firebase Cloud Functions and requires Blaze. Use v0.3.1.
+- **Latest release:** [v0.3.2](https://github.com/kingslayer008/AntiDoomscroller/releases/tag/v0.3.2) - security-hardened APK with the cap-epoch top-up fix, R8 shrinking, restored Google Sign-In button, and the picture-in-picture bypass fix, built by GitHub Actions (tag workflow run `51763706305` passed; main run `51763700935` passed).
+  - Asset `AntiDoomscroller-release.apk`, versionCode `5`, versionName `0.3.2`, signed with the release key (`CN=AntiDoomscroller`, SHA-1 `50:00:86:54:4D:E6:44:B7:51:BA:E8:79:AA:1F:A0:7A:7E:CB:B2:6F`).
+  - SHA-256: `5e036d5f478865723e84a61a1cd95ef9fde6835e2baab26a869bef91a7603366` (downloaded from the release and re-hashed to verify; installed published APK shows **Continue with Google** and its AccessibilityService subscribes to `TYPE_WINDOWS_CHANGED`).
+- **Earlier releases:** v0.3.1 (versionCode `4`) fixed Google Sign-In but did not block picture-in-picture; v0.3.0 (versionCode `3`) hid Google Sign-In; v0.2.0 was the first Worker-backed build (no security hardening); v0.1.0 used Firebase Cloud Functions and requires Blaze. Use v0.3.2.
 - Workflow: `.github/workflows/release.yml` — on push/PR/manual run: installs Temurin JDK 21 + Android SDK 37, validates the five secrets, writes `app/google-services.json`, decodes the release keystore, runs `:app:testDebugUnitTest :app:assembleRelease`, uploads artifact **`AntiDoomscroller-release-apk`** and, for `v*` tags, publishes a GitHub Release.
 - **Cloudflare Worker deployment is manual** (`cd worker && npm run deploy`). If you later want CI deployment, add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub secrets and a small workflow using `cloudflare/wrangler-action`.
 
@@ -252,7 +253,7 @@ Local runtime check: `npm run dev` (Wrangler/workerd) + create-household smoke t
 
 ## Quick start for users
 
-1. Download the latest APK from the [v0.3.1 release](https://github.com/kingslayer008/AntiDoomScroller/releases/tag/v0.3.1) (asset `AntiDoomscroller-release.apk`) and install it (Android 8.0+; allow install from that source).
+1. Download the latest APK from the [v0.3.2 release](https://github.com/kingslayer008/AntiDoomScroller/releases/tag/v0.3.2) (asset `AntiDoomscroller-release.apk`) and install it (Android 8.0+; allow install from that source).
 2. Sign in with Google or email; create a household as Focus user (or join with a partner's code).
 3. Partner joins with the invite code, then sets caps under **Limits**; focus user enables Usage access + Accessibility on **Protection**.
 4. At the daily cap the app blocks. Requests can be answered by remote unlock or a one-time code.
@@ -270,6 +271,7 @@ Release checksum: see `AntiDoomscroller-release.apk.sha256` on the release.
 - [x] Android: 10/10 unit tests (including cap-epoch top-up reset); debug and release builds succeed; R8 release installs/runs live; GitHub Actions release workflow validated.
 - [x] Secret hygiene: tracked files and reachable history contain no Firebase config, API key, keystore, or service-account data; config/keystores live only in ignored local files and GitHub/Cloudflare secrets.
 - [x] Demo flow on API 37 emulator: limit editing, 1-minute cap, foreground counting, block overlay, code request/redemption, remote unlock, service re-bind recovery.
+- [x] Picture-in-picture enforcement on API 37 emulator: with a 1-minute cap and PiP active over the launcher, usage accrued in real time; at 60 s the service dismissed the PiP window with `ACTION_DISMISS`. The test harness was debug-only and is not shipped.
 - [x] Google Sign-In UI: button shown; accountless emulator reaches Google Play services and displays the friendly no-account message in debug and release builds.
 - [ ] Real Google-account sign-in on a physical phone (OAuth consent screen may need publishing/test users).
 - [ ] Real FCM delivery to physical devices (tokens are stored and the Worker sends via HTTP v1; only fake-token registration was exercised in automated tests).
@@ -296,7 +298,8 @@ Release checksum: see `AntiDoomscroller-release.apk.sha256` on the release.
 
 | Symptom | Fix |
 | --- | --- |
-| `NOT_FOUND` on Create household | You are on the old **v0.1.0** APK, which calls Firebase Cloud Functions (never deployed). Install the latest v0.3.1 APK, which calls the Worker. |
+| `NOT_FOUND` on Create household | You are on the old **v0.1.0** APK, which calls Firebase Cloud Functions (never deployed). Install the latest v0.3.2 APK, which calls the Worker. |
+| YouTube PiP still plays after the cap | Update to **v0.3.2+**. PiP time now counts against the limit and the floating window is dismissed at the cap. If it persists, make sure Accessibility is enabled on the Protection tab and reopen the app. |
 | "Can't reach the unlock service" / network error | Check `https://antidoomscroller-api.dinesh21a.workers.dev/health`; ensure the phone has internet. Worker errors: `cd worker && npx wrangler tail`. |
 | Worker returns 500 on first call | Secret missing/invalid. `npx wrangler secret list`; re-set `FIREBASE_SERVICE_ACCOUNT_BASE64` with `npx wrangler secret put`. Service account needs Firestore + FCM permissions (Firebase Admin SDK service agent). |
 | 401 / "Sign in again" | Firebase ID token expired/revoked; sign out and in. The client already force-refreshes once on 401. |
