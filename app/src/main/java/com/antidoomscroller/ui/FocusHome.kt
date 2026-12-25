@@ -84,9 +84,22 @@ fun computeLimitUi(
     dayKey: String,
 ): LimitUi {
     val used = usedMap[limit.packageName] ?: 0L
-    val effective = PolicyEngine.effectiveLimitMs(limit.dailyLimitMinutes, limit.packageName, grants, dayKey)
-    val rawBonus = PolicyEngine.bonusMsFor(limit.packageName, grants, dayKey)
-    val locked = PolicyEngine.isLocked(limit.packageName, limit.dailyLimitMinutes, used, grants, dayKey)
+    val effective = PolicyEngine.effectiveLimitMs(
+        limit.dailyLimitMinutes,
+        limit.packageName,
+        grants,
+        dayKey,
+        limit.capEpoch,
+    )
+    val rawBonus = PolicyEngine.bonusMsFor(limit.packageName, grants, dayKey, limit.capEpoch)
+    val locked = PolicyEngine.isLocked(
+        limit.packageName,
+        limit.dailyLimitMinutes,
+        used,
+        grants,
+        dayKey,
+        limit.capEpoch,
+    )
     return LimitUi(
         limit = limit,
         usedMs = used,
@@ -261,7 +274,13 @@ fun FocusHome(
                         syncNotice = syncNotice,
                         onRefreshPermissions = { snapshot = PermissionUtils.snapshot(context) },
                         onSwitchDemoRole = { scope.launch { repo.switchDemoRole(Role.PARTNER) } },
-                        onSignOut = { scope.launch { repo.signOut() } },
+                        onSignOut = {
+                            scope.launch {
+                                repo.signOut().onFailure {
+                                    message(it.message ?: "Could not sign out right now.")
+                                }
+                            }
+                        },
                         onMessage = message,
                     )
                 }

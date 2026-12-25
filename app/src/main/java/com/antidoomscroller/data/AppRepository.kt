@@ -109,11 +109,13 @@ class AppRepository(
         val hash: String,
         val expiresAt: Long,
         val grantMinutes: Int,
+        val capEpoch: Int,
         var attempts: Int = 0,
         val maxAttempts: Int = 5,
     )
 
     private val demoSecrets = mutableMapOf<String, DemoSecret>()
+    private val demoCapEpochs = mutableMapOf<String, Int>()
     private var demoTimeZone: String = ZoneId.systemDefault().id
 
     fun start() {
@@ -150,10 +152,20 @@ class AppRepository(
         requireAuth().signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).awaitResult()
     }
 
-    suspend fun signOut() {
+    suspend fun signOut(): Result<Unit> {
         if (demoActive) {
             leaveCurrentSession()
-            return
+            return Result.success(Unit)
+        }
+        // Do not give the focus user a one-tap way to switch off enforcement: while any active
+        // limit exists in a live household, only the partner can remove the cap first.
+        val current = _session.value
+        if (current is SessionState.SignedIn && !current.isDemo &&
+            _role.value == Role.FOCUS && _limits.value.any { it.active }
+        ) {
+            return Result.failure(
+                UserFacingException("Ask your partner to remove active limits before signing out."),
+            )
         }
         if (firebaseReady) {
             auth?.signOut()
@@ -166,6 +178,7 @@ class AppRepository(
         } else {
             leaveCurrentSession()
         }
+        return Result.success(Unit)
     }
 
     suspend fun enterDemo() {
@@ -175,6 +188,7 @@ class AppRepository(
         clearAll(clearCache = true)
         store.resetForDemo()
         demoSecrets.clear()
+        demoCapEpochs.clear()
         demoTimeZone = ZoneId.systemDefault().id
         clock.anchor(System.currentTimeMillis())
         _serverOffsetMs.value = 0L
@@ -486,13 +500,18 @@ class AppRepository(
             if (demoActive) {
                 requireDemoRole(Role.PARTNER)
                 val existing = _limits.value.firstOrNull { it.packageName == packageName }
+                // Every save of a cap starts a new epoch. Older top-ups no longer count for this
+                // app, and any outstanding codes tied to the previous epoch become invalid.
+                val nextEpoch = maxOf(demoCapEpochs[packageName] ?: 0, existing?.capEpoch ?: 0) + 1
+                demoCapEpochs[packageName] = nextEpoch
                 val updated = if (existing == null) {
-                    AppLimit(packageName, appLabel, dailyLimitMinutes, dailyLimitMinutes)
+                    AppLimit(packageName, appLabel, dailyLimitMinutes, dailyLimitMinutes, capEpoch = nextEpoch)
                 } else {
                     existing.copy(
                         appLabel = appLabel.ifBlank { existing.appLabel },
                         dailyLimitMinutes = dailyLimitMinutes,
                         proposedMinutes = dailyLimitMinutes,
+                        capEpoch = nextEpoch,
                     )
                 }
                 _limits.value = (_limits.value.filterNot { it.packageName == packageName } + updated)
@@ -515,6 +534,8 @@ class AppRepository(
     suspend fun removeLimit(packageName: String): Result<Unit> = userResult {
         if (demoActive) {
             requireDemoRole(Role.PARTNER)
+            val existing = _limits.value.firstOrNull { it.packageName == packageName }
+            demoCapEpochs[packageName] = maxOf(demoCapEpochs[packageName] ?: 0, existing?.capEpoch ?: 0) + 1
             _limits.value = _limits.value.filterNot { it.packageName == packageName }
             refreshDemoCache()
             return@userResult
@@ -591,12 +612,15 @@ class AppRepository(
             if (!request.effectiveStatus(now).isOpen) {
                 throw UserFacingException("That request is no longer open.")
             }
+            val limit = _limits.value.firstOrNull { it.packageName == request.packageName && it.active }
+                ?: throw UserFacingException("That app has no active daily limit.")
             val code = "%06d".format(demoRandom.nextInt(1_000_000))
             val expiresAt = now + CODE_TTL_MS
             demoSecrets[requestId] = DemoSecret(
                 hash = demoHash(requestId, code),
                 expiresAt = expiresAt,
                 grantMinutes = grantMinutes,
+                capEpoch = limit.capEpoch,
             )
             _requests.value = _requests.value.map {
                 if (it.id == requestId) it.copy(
@@ -655,6 +679,7 @@ class AppRepository(
                 issuedAt = now,
                 redeemedAt = now,
                 source = "remote",
+                capEpoch = limit.capEpoch,
             )
             _grants.value = listOf(grant) + _grants.value
             if (request != null) {
@@ -694,6 +719,7 @@ class AppRepository(
             issuedAt = result.long("issuedAt") ?: clock.nowMs(),
             redeemedAt = result.long("redeemedAt") ?: clock.nowMs(),
             source = "remote",
+            capEpoch = result.int("capEpoch") ?: 0,
         )
     }
 
@@ -725,6 +751,19 @@ class AppRepository(
                 }
                 throw UserFacingException("That code has expired. Ask your partner to generate a new one.")
             }
+            val currentLimit = _limits.value.firstOrNull { it.packageName == request.packageName && it.active }
+            if (secret != null && (currentLimit == null || currentLimit.capEpoch != secret.capEpoch)) {
+                // The partner changed or removed the cap after this code was issued.
+                demoSecrets.remove(requestId)
+                _requests.value = _requests.value.map {
+                    if (it.id == requestId) it.copy(
+                        status = RequestStatus.PENDING,
+                        codeExpiresAt = null,
+                        grantMinutes = null,
+                    ) else it
+                }
+                throw UserFacingException("That code is no longer valid because the app's limit changed. Ask your partner for a new code.")
+            }
             if (!constantTimeEquals(demoHash(requestId, cleanCode), secret.hash)) {
                 secret.attempts += 1
                 val remaining = (secret.maxAttempts - secret.attempts).coerceAtLeast(0)
@@ -753,6 +792,7 @@ class AppRepository(
                 issuedAt = request.codeIssuedAt ?: now,
                 redeemedAt = now,
                 source = "code",
+                capEpoch = secret.capEpoch,
             )
             _grants.value = listOf(grant) + _grants.value
             _requests.value = _requests.value.map {
@@ -786,6 +826,7 @@ class AppRepository(
             issuedAt = result.long("issuedAt") ?: clock.nowMs(),
             redeemedAt = result.long("redeemedAt") ?: clock.nowMs(),
             source = "code",
+            capEpoch = result.int("capEpoch") ?: 0,
         )
     }
 
@@ -1010,6 +1051,7 @@ class AppRepository(
         grantMinutes = grantMinutes,
         dayKey = dayKey,
         source = source,
+        capEpoch = capEpoch,
     )
 
     private fun demoHash(requestId: String, code: String): String {
@@ -1088,7 +1130,7 @@ class AppRepository(
             "ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD", "ERROR_USER_NOT_FOUND" ->
                 "Email or password is incorrect."
             "ERROR_EMAIL_ALREADY_IN_USE" -> "An account already exists for that email."
-            "ERROR_WEAK_PASSWORD" -> "Use a password with at least 6 characters."
+            "ERROR_WEAK_PASSWORD" -> "Use a password with at least 8 characters."
             "ERROR_INVALID_EMAIL" -> "Enter a valid email address."
             "ERROR_NETWORK_REQUEST_FAILED" -> "No connection. Check your internet and try again."
             "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
@@ -1135,6 +1177,7 @@ class AppRepository(
             appLabel = doc.getString("appLabel").orEmpty(),
             dailyLimitMinutes = (doc.getLong("dailyLimitMinutes") ?: 0L).toInt(),
             proposedMinutes = (doc.getLong("proposedMinutes") ?: 60L).toInt(),
+            capEpoch = (doc.getLong("capEpoch") ?: 0L).toInt(),
         )
     }
 
@@ -1168,6 +1211,7 @@ class AppRepository(
             issuedAt = doc.getLong("issuedAt") ?: 0L,
             redeemedAt = doc.getLong("redeemedAt") ?: 0L,
             source = doc.getString("source") ?: "code",
+            capEpoch = (doc.getLong("capEpoch") ?: 0L).toInt(),
         )
     }
 

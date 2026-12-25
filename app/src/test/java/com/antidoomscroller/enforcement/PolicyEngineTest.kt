@@ -16,6 +16,7 @@ class PolicyEngineTest {
         minutes: Int = 15,
         pkg: String = "com.instagram.android",
         day: String = "2026-12-24",
+        epoch: Int = 0,
     ) = CachedGrant(
         id = id,
         requestId = "r-$id",
@@ -24,6 +25,7 @@ class PolicyEngineTest {
         grantMinutes = minutes,
         dayKey = day,
         source = "code",
+        capEpoch = epoch,
     )
 
     @Test
@@ -70,6 +72,30 @@ class PolicyEngineTest {
         )
         assertEquals(105 * minute, PolicyEngine.effectiveLimitMs(60, "com.instagram.android", grants, "2026-12-24"))
         assertEquals(60 * minute, PolicyEngine.effectiveLimitMs(60, "com.instagram.android", grants, "2026-12-25"))
+    }
+
+    @Test
+    fun changingTheCapInvalidatesOlderTopUps() {
+        // +15 was issued while the cap epoch was 1; the partner later saved a new cap (epoch 3).
+        val grants = listOf(
+            grant("old", 15, epoch = 1),
+            grant("old-rest", GRANT_REST_OF_DAY, epoch = 2),
+            grant("current", 30, epoch = 3),
+        )
+        // New cap: 10 min base + 30 min from the current epoch only = 40 min.
+        assertEquals(40 * minute, PolicyEngine.effectiveLimitMs(10, "com.instagram.android", grants, "2026-12-24", 3))
+        assertFalse(PolicyEngine.hasRestOfDay("com.instagram.android", grants, "2026-12-24", 3))
+        assertFalse(PolicyEngine.isLocked("com.instagram.android", 10, 35 * minute, grants, "2026-12-24", 3))
+        assertTrue(PolicyEngine.isLocked("com.instagram.android", 10, 40 * minute, grants, "2026-12-24", 3))
+
+        // Right after the cap is removed/re-added (epoch 4) no top-ups count until a new one is issued.
+        assertEquals(10 * minute, PolicyEngine.effectiveLimitMs(10, "com.instagram.android", grants, "2026-12-24", 4))
+        assertTrue(PolicyEngine.isLocked("com.instagram.android", 10, 10 * minute, grants, "2026-12-24", 4))
+
+        // A rest-of-day grant only unlocks its own epoch, never a newer cap.
+        assertEquals(25 * minute, PolicyEngine.effectiveLimitMs(10, "com.instagram.android", grants, "2026-12-24", 1))
+        assertFalse(PolicyEngine.isLocked("com.instagram.android", 10, 999 * minute, grants, "2026-12-24", 2))
+        assertTrue(PolicyEngine.isLocked("com.instagram.android", 10, 25 * minute, grants, "2026-12-24", 1))
     }
 
     @Test

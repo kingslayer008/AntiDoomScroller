@@ -10,13 +10,46 @@ An Android app for daily app limits with a human key holder. The **focus user** 
 
 - **Backend:** Cloudflare Worker deployed at **https://antidoomscroller-api.dinesh21a.workers.dev** (`antidoomscroller-api`).
 - **Firebase project:** `antidoomscroller-2026` on Spark — Email/Password + Google Sign-In enabled, Firestore `(default)` in `asia-south1`, Firestore rules/indexes deployed.
-- **Worker backend tests:** **78/78** checks pass both in-process and over HTTPS against the deployed Worker, using real Firebase Auth tokens, Firestore, and the Firebase service account. Test accounts and documents are deleted afterwards.
+- **Worker backend tests:** **110/110** checks pass both in-process and over HTTPS against the deployed Worker, using real Firebase Auth tokens, Firestore, and the Firebase service account. They include live Firestore security-rules checks, invite brute-force throttling, browser-origin/body-size rejection, cap-epoch behavior, and security headers. Test accounts and documents are deleted afterwards.
 - **Workers runtime:** verified with `wrangler dev` (local `workerd`) against live Firebase, plus a live Android-app test: signed in, created a household through the Worker, received an invite code, then cleaned up.
-- **Android app:** version `0.2.0` now calls the Worker for backend operations. Google Sign-In uses AndroidX Credential Manager; email/password and Google sign-in both work. Demo mode and the overlay/Device Owner enforcement engines are unchanged.
-- **Release:** `v0.2.0` is built and published by GitHub Actions as `AntiDoomscroller-release.apk` (signed with the release keystore whose SHA-1/SHA-256 are registered in Firebase). `v0.1.0` is the earlier, now-obsolete build that used Firebase Cloud Functions and required Blaze.
+- **Android app:** version `0.3.0` calls the Worker for backend operations and includes the security hardening below (R8 shrinking, app-wide FLAG_SECURE, overlay-tap protection, system-CA-only TLS, no backups, sign-out guard, 8-char passwords). Google Sign-In uses AndroidX Credential Manager; email/password and Google sign-in both work. Demo mode and the overlay/Device Owner enforcement engines are unchanged.
+- **Release:** `v0.3.0` is built and published by GitHub Actions as `AntiDoomscroller-release.apk` (signed with the release keystore whose SHA-1/SHA-256 are registered in Firebase). `v0.2.0` was the first Worker-backed release; `v0.1.0` used Firebase Cloud Functions and is obsolete.
 - **Secrets:** none are tracked in git. `google-services.json`, keystores, `.dev.vars`, and service-account JSON are gitignored; CI reads its copies from encrypted GitHub Actions secrets.
 
 > Earlier history contained `app/google-services.json` and a development keystore; both were purged from the rewritten `main` history on 2026-12-25. The Firebase client API key was briefly exposed there: restrict/rotate it in Google Cloud Console if you want to treat it as compromised (API restrictions: Identity Toolkit, Firestore, FCM; Android app restriction: `com.antidoomscroller` + signing SHA-1).
+
+---
+
+## Security hardening (v0.3.0)
+
+### Backend / Worker
+
+- **Every request is authenticated and role-checked server-side** (Firebase ID token verified against Google's RS256 JWKS with `aud`/`iss`/`exp`/`iat`, then household membership and expected role checked inside Firestore transactions).
+- **Invite codes are now 8 characters** from a 32-symbol alphabet (40 bits, up from 30 bits). Failed joins are throttled per Firebase account: **10 failures / 15 minutes**, then HTTP 429. Legacy 6-char invites still work until they expire.
+- **Cap-epoch binding fixes stale top-ups:** `setLimit` and `removeLimit` advance a per-app epoch (`households/{hid}/limitMeta/{pkg}`; the limit carries `capEpoch`). Grants/codes store the epoch active when issued. Changing or removing a cap makes older top-ups stop counting immediately in the client and makes outstanding codes fail with "limit changed" (the request returns to PENDING for a fresh code). Re-adding an app continues the epoch counter, so old top-ups never revive.
+- **Existing one-time-code protections remain:** HMAC-SHA256 with server-only 32-byte pepper, 5-minute TTL, single use, 5 attempts per code, 12 failed attempts / 15 minutes per account, regenerated codes overwrite the stored hash, secrets deleted on use/denial/cancel/exhaustion.
+- **Abuse/cost controls:** best-effort 120 requests/minute per authenticated uid per Worker isolate; 64 KiB request-body cap (413); browser `Origin` requests rejected (403); no CORS headers; JSON responses carry `Cache-Control: no-store`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS.
+- **Least privilege:** service-account OAuth token requests only `datastore` + `firebase.messaging` scopes; service account JSON exists only as an encrypted Worker secret and local gitignored `.dev.vars`.
+- **No code/token leakage in logs or pushes:** push payloads are data-only and never include codes; logs avoid request bodies and secrets; `/health` exposes only service name/project id/time.
+- **Firestore rules verified live** as part of the 110 checks: members can read their household data; outsiders/unauthenticated users get 403; private codes, tokens, hidden pointers, server config, and all client writes are denied.
+
+### Android
+
+- **App-wide `FLAG_SECURE`:** screenshots, screen recording and recent-apps thumbnails of household/code/usage screens are blocked.
+- **Overlay/tapjacking protection:** `filterTouchesWhenObscured=true`, plus `setHideOverlayWindows(true)` on Android 12+ (with the manifest `HIDE_OVERLAY_WINDOWS` permission). If an OEM denies the permission, FLAG_SECURE + touch filtering still apply.
+- **TLS:** `usesCleartextTraffic=false`; `network_security_config.xml` trusts **system CAs only** (user-added proxy CAs cannot intercept Firebase or Worker traffic) and forbids cleartext. The Worker HTTP client follows **no redirects**, disables caches, and calls only the fixed `https://antidoomscroller-api.dinesh21a.workers.dev` host.
+- **Backups/transfer disabled:** `allowBackup=false`, `fullBackupContent=false`, and `data_extraction_rules.xml` excludes all domains from cloud backup and device-to-device transfer.
+- **Sign-out guard:** a live-household focus user cannot sign out while any active limit exists ("Ask your partner to remove active limits before signing out"). This closes an in-app one-tap enforcement bypass (clearing app data/uninstalling remains a detectable bypass covered by partner health alerts).
+- **Password minimum 8 characters** in the sign-up form (Firebase's server-side default remains the hard floor; configure a stricter Firebase Auth password policy in the console for server-enforced length/complexity).
+- **Notifications** are marked `VISIBILITY_PRIVATE` so content is hidden on secure lock screens.
+- **Release hardening:** R8 code shrinking/obfuscation + resource shrinking enabled; release APK shrank from ~14.5 MB to ~3.3 MB. Verified live on API 37 after R8 + hardening (sign-in → Create household via Worker → invite screen).
+- **No secrets in git:** config, keystores, `.dev.vars`, `.firebaserc`, and `opencode.json` are untracked/gitignored; history was rewritten to purge earlier accidental config/key commits.
+
+### Top-up bug fix
+
+Changing a cap previously left older grants in `effectiveLimit = base + all today's grants`, so a new/edited cap still included old top-ups. Grants are now filtered by **(app, day, current capEpoch)**. Outstanding codes are bound to the epoch they were issued under and are rejected after a cap change; saving a cap again, or removing and re-adding the app, starts a new epoch. Covered by:
+- Android `PolicyEngineTest.changingTheCapInvalidatesOlderTopUps` (10/10 unit tests pass),
+- Worker live tests for epoch start (1), cap-change (2), stale-code rejection, new-epoch grants for code and remote paths, and no epoch reuse after remove/re-add.
 
 ---
 
@@ -82,7 +115,7 @@ An Android app for daily app limits with a human key holder. The **focus user** 
   - **Overlay (standard):** AccessibilityService watches foreground window changes; at the cap a full-screen `TYPE_ACCESSIBILITY_OVERLAY` block screen covers the app. Usage-access permission supplies foreground-time reconciliation. The service does not read screen content.
   - **Managed Device Owner:** when provisioned, Android's `setPackagesSuspended` suspends limited apps at the cap, including apps not open, and un-suspends on grant or daily reset. The partner sees the engine in protection health.
 - **Usage:** foreground-only counting while screen is on and unlocked; daily bucket in household timezone; local usage persisted for offline enforcement; partner sees synced summaries.
-- **Unlock choices:** **+5, +15, +30, +60 minutes or rest of day**.
+- **Unlock choices:** **+5, +15, +30, +60 minutes or rest of day**. Top-ups count only against the **cap epoch** they were issued under: editing or removing a cap clears old top-ups from the effective allowance and invalidates outstanding codes, so re-adding or changing a limit never carries stale top-ups forward.
 - **Unlock methods:**
   - **One-time code:** 6 random digits, valid 5 min, single use, max 5 attempts, per-user failure rate limit. Stored only as HMAC-SHA256(pepper, household:request:code) in server-only Firestore; plaintext exists only in the partner's code dialog (with `FLAG_SECURE`). Generating a new code invalidates the old one.
   - **Remote unlock:** partner adds time directly, with or without an open request, from Requests or Limits. No code is typed; the grant syncs to the focus phone through Firestore.
@@ -119,11 +152,11 @@ Success → `{"result": {...}}`; failure → HTTP 4xx/5xx + `{"error": {"status"
 | --- | --- | --- |
 | `createHousehold`, `joinHousehold`, `rotateInvite` | signed-in users | Create household as focus/partner, consume single-use invite, rotate invite before both join |
 | `proposeApp`, `removeProposedApp` | focus | Propose apps (inert until partner activates); remove only inactive proposals |
-| `setLimit`, `removeLimit` | partner | Activate/edit/remove daily caps (1–1440 min) |
+| `setLimit`, `removeLimit` | partner | Activate/edit/remove daily caps (1–1440 min) and advance the app's `capEpoch` (invalidates earlier top-ups and outstanding codes) |
 | `requestUnlock` | focus | Ask for extra time on an active-limit app; one open request per app (hidden pointer); 2 h request lifetime |
-| `issueCode` | partner | Generate/replace 6-digit code for an open request; pushes "code ready" (no code) to focus |
-| `remoteGrant` | partner | Add time directly for a request or proactively for an active cap |
-| `redeemCode` | focus | Verify code inside a transaction; creates grant or decrements attempts |
+| `issueCode` | partner | Generate/replace 6-digit code bound to the app's current `capEpoch`; requires an active cap; pushes "code ready" (no code) to focus |
+| `remoteGrant` | partner | Add time directly for a request or proactively for an active cap; requires active cap, records current `capEpoch` |
+| `redeemCode` | focus | Verify code inside a transaction; rejects if the cap was changed/removed (stale epoch); creates grant or decrements attempts |
 | `denyRequest`, `cancelRequest` | partner / focus | Close request; destroy any code |
 | `heartbeat` | focus | Store protection health + FCM token (private) |
 | `registerDevice` | either role | Store FCM token in server-only `privateTokens/{deviceId}` |
@@ -161,7 +194,7 @@ $env:WORKER_URL='https://antidoomscroller-api.dinesh21a.workers.dev'
 npm run test:e2e                       # full suite over HTTPS against deployed Worker
 ```
 
-The live suite requires the local gitignored `worker/.dev.vars` and `app/google-services.json`; it creates three temporary Auth users and one household, runs the checks, then deletes all test accounts and documents. Last run: **78/78 checks passed** against the deployed Worker.
+The live suite requires the local gitignored `worker/.dev.vars` and `app/google-services.json`; it creates three temporary Auth users and one household, runs the checks, then deletes all test accounts and documents. Last run: **110/110 checks passed** both in-process and against the deployed Worker (including live Firestore-rules checks, invite-attempt throttling, origin/body-size rejection, security headers, and cap-epoch invalidation).
 
 Local runtime check: `npm run dev` (Wrangler/workerd) + create-household smoke test passed against live Firebase and was cleaned up.
 
@@ -219,7 +252,7 @@ Local runtime check: `npm run dev` (Wrangler/workerd) + create-household smoke t
 
 ## Quick start for users
 
-1. Download the latest APK from the [v0.2.0 release](https://github.com/kingslayer008/AntiDoomScroller/releases/tag/v0.2.0) (asset `AntiDoomscroller-release.apk`) and install it (Android 8.0+; allow install from that source).
+1. Download the latest APK from the [v0.3.0 release](https://github.com/kingslayer008/AntiDoomScroller/releases/tag/v0.3.0) (asset `AntiDoomscroller-release.apk`) and install it (Android 8.0+; allow install from that source).
 2. Sign in with Google or email; create a household as Focus user (or join with a partner's code).
 3. Partner joins with the invite code, then sets caps under **Limits**; focus user enables Usage access + Accessibility on **Protection**.
 4. At the daily cap the app blocks. Requests can be answered by remote unlock or a one-time code.
@@ -231,10 +264,11 @@ Release checksum: see `AntiDoomscroller-release.apk.sha256` on the release.
 
 ## Verified / test checklist
 
-- [x] Worker logic: **78/78** live checks pass in-process and against `https://antidoomscroller-api.dinesh21a.workers.dev` (roles, invites, limits, request dedupe, code secrecy/regeneration/replay/attempt exhaustion, remote and proactive grants, deny/cancel, usage sanitization, heartbeat, token privacy).
+- [x] Worker logic: **110/110** live checks pass in-process and against `https://antidoomscroller-api.dinesh21a.workers.dev` (roles, 8-char invites, invite brute-force throttle, limits, request dedupe, cap-epoch top-up invalidation + stale-code rejection, code secrecy/regeneration/replay/attempt exhaustion, remote and proactive grants, deny/cancel, usage sanitization, heartbeat, token privacy, live Firestore-rules denials, origin/body-size rejection, security headers).
 - [x] Worker runtime: Wrangler/workerd local dev handled real Auth token verification + create-household against live Firebase.
-- [x] Android end-to-end: release APK signed in with a real test account through the app UI, created a household through the deployed Worker, and displayed the invite/waiting screen; test data cleaned up.
-- [x] Android: 9/9 unit tests; debug and release builds succeed; Gradle wrapper; GitHub Actions release workflow validated (previous tag runs with the same Android workflow passed).
+- [x] Android end-to-end: release APK with R8 + all hardening signed in with a real test account through the app UI, created a household through the deployed Worker, and displayed the invite/waiting screen; test data cleaned up. (App-wide FLAG_SECURE intentionally blocks screenshots of the hardened UI.)
+- [x] Android: 10/10 unit tests (including cap-epoch top-up reset); debug and release builds succeed; R8 release installs/runs live; GitHub Actions release workflow validated.
+- [x] Secret hygiene: tracked files and reachable history contain no Firebase config, API key, keystore, or service-account data; config/keystores live only in ignored local files and GitHub/Cloudflare secrets.
 - [x] Demo flow on API 37 emulator: limit editing, 1-minute cap, foreground counting, block overlay, code request/redemption, remote unlock, service re-bind recovery.
 - [x] Google Sign-In UI: button shown; accountless emulator reaches Google Play services and displays the friendly no-account message in debug and release builds.
 - [ ] Real Google-account sign-in on a physical phone (OAuth consent screen may need publishing/test users).
@@ -262,7 +296,7 @@ Release checksum: see `AntiDoomscroller-release.apk.sha256` on the release.
 
 | Symptom | Fix |
 | --- | --- |
-| `NOT_FOUND` on Create household | You are on the old **v0.1.0** APK, which calls Firebase Cloud Functions (never deployed). Install the latest v0.2.0 APK, which calls the Worker. |
+| `NOT_FOUND` on Create household | You are on the old **v0.1.0** APK, which calls Firebase Cloud Functions (never deployed). Install the latest v0.3.0 APK, which calls the Worker. |
 | "Can't reach the unlock service" / network error | Check `https://antidoomscroller-api.dinesh21a.workers.dev/health`; ensure the phone has internet. Worker errors: `cd worker && npx wrangler tail`. |
 | Worker returns 500 on first call | Secret missing/invalid. `npx wrangler secret list`; re-set `FIREBASE_SERVICE_ACCOUNT_BASE64` with `npx wrangler secret put`. Service account needs Firestore + FCM permissions (Firebase Admin SDK service agent). |
 | 401 / "Sign in again" | Firebase ID token expired/revoked; sign out and in. The client already force-refreshes once on 401. |

@@ -78,6 +78,16 @@ function dayKeyIn(timeZone, nowMs = Date.now()) {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
+/** Direct Firestore REST request carrying a real Firebase user ID token (rules are enforced). */
+async function fsUser(method, path, token, body) {
+  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${path}?key=${encodeURIComponent(apiKey)}`;
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  await res.text();
+  return res.status;
+}
+
 const PACKAGE = "com.google.android.deskclock";
 const TZ = "Asia/Kolkata";
 
@@ -89,7 +99,7 @@ const errors = [];
 async function cleanup() {
   await flushBackground();
   if (hid) {
-    for (const sub of ["limits", "unlockRequests", "grants", "usage", "devices", "privateCodes", "privateTokens", "openRequests"]) {
+    for (const sub of ["limits", "limitMeta", "unlockRequests", "grants", "usage", "devices", "privateCodes", "privateTokens", "openRequests"]) {
       try {
         for (const doc of await listDocs(env, `households/${hid}/${sub}`)) {
           await deleteDoc(env, `households/${hid}/${sub}/${doc.id}`);
@@ -113,7 +123,7 @@ async function cleanup() {
   }
   for (const user of Object.values(users)) {
     if (!user) continue;
-    for (const path of [`_userHouseholds/${user.uid}`, `_rateLimits/${user.uid}`]) {
+    for (const path of [`_userHouseholds/${user.uid}`, `_rateLimits/${user.uid}`, `_rateLimits/invite_${user.uid}`]) {
       try {
         await deleteDoc(env, path);
       } catch {
@@ -170,9 +180,9 @@ async function main() {
   );
   hid = created.householdId;
   inviteCodes.push(created.inviteCode);
-  if (!/^[A-Z0-9]{6}$/.test(created.inviteCode)) throw new Error("invite code format wrong");
+  if (!/^[A-Z0-9]{8}$/.test(created.inviteCode)) throw new Error("invite code format wrong");
   if (!(created.expiresAt - created.serverTime > 23.5 * 3600 * 1000)) throw new Error("invite TTL wrong");
-  pass("invite code is 6 chars with ~24h TTL");
+  pass("invite code is 8 chars with ~24h TTL");
 
   await fails(
     call("joinHousehold", outsider.token, { inviteCode: "ZZZZZZ", displayName: "Cara" }),
@@ -189,6 +199,21 @@ async function main() {
     call("joinHousehold", outsider.token, { inviteCode: created.inviteCode, displayName: "Cara" }),
     "consumed invite code cannot add a third person",
     /isn't valid|already has two/i,
+  );
+
+  // Brute-force protection: the unknown-code attempt and the consumed-code attempt above
+  // count as 2 failures; 8 more reach the limit, and the 11th is rejected before lookup.
+  for (let i = 0; i < 8; i += 1) {
+    await fails(
+      call("joinHousehold", outsider.token, { inviteCode: `ZZZZZZ${String(i).padStart(2, "0")}`, displayName: "Cara" }),
+      `invalid invite attempt ${i + 3}/10 counts toward the per-account limit`,
+      /isn't valid/i,
+    );
+  }
+  await fails(
+    call("joinHousehold", outsider.token, { inviteCode: "ZZZZZZZZ", displayName: "Cara" }),
+    "11th invalid invite attempt is rejected by the rate limiter",
+    /Too many invalid invite attempts/i,
   );
 
   // --- Limits and role boundaries -----------------------------------------------------------
@@ -213,6 +238,9 @@ async function main() {
     call("setLimit", partner.token, { householdId: hid, packageName: PACKAGE, appLabel: "Clock", dailyLimitMinutes: 5 }),
     "partner sets a 5 minute cap",
   );
+  const firstLimit = await getDoc(env, `households/${hid}/limits/${PACKAGE}`);
+  if (Number(firstLimit.data.capEpoch) !== 1) throw new Error(`first cap epoch should be 1, got ${firstLimit.data.capEpoch}`);
+  pass("new cap starts at limit epoch 1");
   await fails(
     call("removeLimit", focus.token, { householdId: hid, packageName: PACKAGE }),
     "focus user cannot remove an active cap",
@@ -222,6 +250,30 @@ async function main() {
     call("removeProposedApp", focus.token, { householdId: hid, packageName: PACKAGE }),
     "focus user cannot remove an active cap via proposal delete",
     /Only your partner/i,
+  );
+
+  // --- Firestore security rules (live, as real Firebase users) -------------------------------
+  const rulesChecks = [];
+  const expectRuleStatus = async (label, method, path, token, expected, body) => {
+    const actual = await fsUser(method, path, token, body);
+    if (actual !== expected) throw new Error(`${label}: expected HTTP ${expected}, got ${actual}`);
+    pass(label);
+  };
+  void rulesChecks;
+  await expectRuleStatus("rules: member can read own household", "GET", `households/${hid}`, focus.token, 200);
+  await expectRuleStatus("rules: partner can read household", "GET", `households/${hid}`, partner.token, 200);
+  await expectRuleStatus("rules: outsider cannot read household", "GET", `households/${hid}`, outsider.token, 403);
+  await expectRuleStatus("rules: unauthenticated cannot read household", "GET", `households/${hid}`, null, 403);
+  await expectRuleStatus("rules: member can read limits", "GET", `households/${hid}/limits/${PACKAGE}`, focus.token, 200);
+  await expectRuleStatus("rules: outsider cannot read limits", "GET", `households/${hid}/limits/${PACKAGE}`, outsider.token, 403);
+  await expectRuleStatus("rules: focus cannot read server-only config", "GET", "_server/config", focus.token, 403);
+  await expectRuleStatus(
+    "rules: client cannot write a limit directly",
+    "PATCH",
+    `households/${hid}/limits/${PACKAGE}`,
+    focus.token,
+    403,
+    { fields: { dailyLimitMinutes: { integerValue: "600" } } },
   );
 
   // --- Unlock request, code secrecy, regeneration, single use --------------------------------
@@ -279,6 +331,9 @@ async function main() {
     throw new Error("secret document missing hash or leaks plaintext");
   }
   pass("secret document stores a hash only, never plaintext");
+  await expectRuleStatus("rules: focus cannot read private code doc", "GET", `households/${hid}/privateCodes/${rid1}`, focus.token, 403);
+  await expectRuleStatus("rules: partner cannot read private code doc via client", "GET", `households/${hid}/privateCodes/${rid1}`, partner.token, 403);
+  await expectRuleStatus("rules: member cannot read hidden open-request pointer", "GET", `households/${hid}/openRequests/${PACKAGE}`, focus.token, 403);
 
   let wrongCode = issued1.code === "000000" ? "111111" : "000000";
   await fails(
@@ -307,21 +362,46 @@ async function main() {
   if (!oldSecret.exists) throw new Error("secret should still exist after a failed attempt");
   pass("regeneration overwrote the stored hash with a fresh secret");
 
+  // Changing the cap starts a new epoch: a code issued for the previous cap becomes invalid,
+  // and grants created afterwards carry the new epoch (so older top-ups are ignored by clients).
+  await ok(
+    call("setLimit", partner.token, { householdId: hid, packageName: PACKAGE, appLabel: "Clock", dailyLimitMinutes: 5 }),
+    "partner saves the cap again (new limit epoch)",
+  );
+  const secondLimit = await getDoc(env, `households/${hid}/limits/${PACKAGE}`);
+  if (Number(secondLimit.data.capEpoch) !== 2) throw new Error(`second cap epoch should be 2, got ${secondLimit.data.capEpoch}`);
+  pass("cap change advances the limit epoch to 2");
+  await fails(
+    call("redeemCode", focus.token, { householdId: hid, requestId: rid1, code: issued2.code }),
+    "code issued for the old cap epoch is rejected after the cap changes",
+    /no longer valid because the app's limit changed/i,
+  );
+  if ((await getDoc(env, `households/${hid}/privateCodes/${rid1}`)).exists) throw new Error("stale code secret should be deleted");
+  const afterCapEdit = await getDoc(env, `households/${hid}/unlockRequests/${rid1}`);
+  if (afterCapEdit.data.status !== "PENDING") throw new Error("request should return to PENDING after stale code");
+  pass("stale code is deleted and the request returns to PENDING for a fresh code");
+  issued2 = await ok(
+    call("issueCode", partner.token, { householdId: hid, requestId: rid1, grantMinutes: 30 }),
+    "partner issues a fresh code for the new limit epoch",
+  );
+
   const redeemed = await ok(
     call("redeemCode", focus.token, { householdId: hid, requestId: rid1, code: issued2.code }),
     "focus user redeems the current code",
   );
   if (redeemed.grantMinutes !== 30 || redeemed.source !== "code") throw new Error("redemption amount/source wrong");
+  if (redeemed.capEpoch !== 2) throw new Error(`redeemed grant should carry capEpoch 2, got ${redeemed.capEpoch}`);
+  pass("new grant carries the current limit epoch (2)");
   if (redeemed.dayKey !== dayKeyIn(TZ)) throw new Error(`day key wrong: ${redeemed.dayKey}`);
   pass("grant uses the household timezone day key and final partner amount");
   if ((await getDoc(env, `households/${hid}/privateCodes/${rid1}`)).exists) throw new Error("secret not deleted");
   if ((await getDoc(env, `households/${hid}/openRequests/${PACKAGE}`)).exists) throw new Error("pointer not deleted");
   pass("secret and open-request pointer are removed after redemption");
   const grantDoc = await getDoc(env, `households/${hid}/grants/${redeemed.grantId}`);
-  if (!grantDoc.exists || Number(grantDoc.data.grantMinutes) !== 30 || grantDoc.data.source !== "code") {
+  if (!grantDoc.exists || Number(grantDoc.data.grantMinutes) !== 30 || grantDoc.data.source !== "code" || Number(grantDoc.data.capEpoch) !== 2) {
     throw new Error("grant document mismatch");
   }
-  pass("grant document is stored and readable");
+  pass("grant document is stored with capEpoch 2");
   await fails(
     call("redeemCode", focus.token, { householdId: hid, requestId: rid1, code: issued2.code }),
     "redeemed code cannot be replayed",
@@ -345,7 +425,9 @@ async function main() {
     call("remoteGrant", partner.token, { householdId: hid, requestId: req2.requestId, grantMinutes: 60 }),
     "partner remotely unlocks the open request for +60 min",
   );
-  if (remote.source !== "remote" || remote.grantMinutes !== 60 || remote.requestId !== req2.requestId) throw new Error("remote grant mismatch");
+  if (remote.source !== "remote" || remote.grantMinutes !== 60 || remote.requestId !== req2.requestId || remote.capEpoch !== 2) {
+    throw new Error("remote grant mismatch");
+  }
   if ((await getDoc(env, `households/${hid}/privateCodes/${req2.requestId}`)).exists) throw new Error("remote unlock did not delete code");
   if ((await getDoc(env, `households/${hid}/openRequests/${PACKAGE}`)).exists) throw new Error("remote unlock did not delete pointer");
   pass("remote unlock destroys the unused code and pointer");
@@ -357,8 +439,10 @@ async function main() {
     call("remoteGrant", partner.token, { householdId: hid, packageName: PACKAGE, appLabel: "Clock", grantMinutes: -1 }),
     "partner proactively remote-unlocks for the rest of today",
   );
-  if (proactive.grantMinutes !== -1 || proactive.source !== "remote" || proactive.requestId !== null) throw new Error("proactive grant mismatch");
-  pass("proactive remote grant has no request and source=remote");
+  if (proactive.grantMinutes !== -1 || proactive.source !== "remote" || proactive.requestId !== null || proactive.capEpoch !== 2) {
+    throw new Error("proactive grant mismatch");
+  }
+  pass("proactive remote grant has no request, source=remote, and capEpoch 2");
   await fails(
     call("remoteGrant", partner.token, { householdId: hid, packageName: PACKAGE, appLabel: "Clock", grantMinutes: 7 }),
     "remote grant only accepts 5/15/30/60/rest-of-day",
@@ -512,6 +596,34 @@ async function main() {
   const tokenDoc = await getDoc(env, `households/${hid}/privateTokens/partner-device-1`);
   if (!tokenDoc.exists || tokenDoc.data.token !== "fake-partner-token") throw new Error("private token not stored");
   pass("push tokens are stored in the server-only privateTokens collection");
+  await expectRuleStatus("rules: member cannot read FCM tokens via client", "GET", `households/${hid}/privateTokens/partner-device-1`, focus.token, 403);
+  await expectRuleStatus("rules: outsider cannot read unlock requests", "GET", `households/${hid}/unlockRequests/${rid1}`, outsider.token, 403);
+
+  // --- Transport hardening: origin rejection, body size cap, security headers ---------------
+  const postRaw = async (path, token, bodyText, extraHeaders = {}) => {
+    const headers = { "Content-Type": "application/json", ...extraHeaders };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return useRemote
+      ? fetch(`${workerUrl}${path}`, { method: "POST", headers, body: bodyText })
+      : handleRequest(new Request(`https://worker.test${path}`, { method: "POST", headers, body: bodyText }), env, ctx);
+  };
+  const originRes = await postRaw("/v1/syncClock", focus.token, JSON.stringify({ data: {} }), { Origin: "https://evil.example" });
+  if (originRes.status !== 403 || !(await originRes.text()).includes("Browser origins are not allowed")) {
+    throw new Error(`origin rejection failed (${originRes.status})`);
+  }
+  pass("browser-origin requests are rejected");
+  const bigBody = JSON.stringify({ data: { note: "x".repeat(70_000) } });
+  const bigRes = await postRaw("/v1/syncClock", focus.token, bigBody);
+  if (bigRes.status !== 413) throw new Error(`oversized body not rejected (${bigRes.status})`);
+  pass("oversized request bodies are rejected with 413");
+  const headerProbe = await postRaw("/v1/syncClock", focus.token, JSON.stringify({ data: {} }));
+  const cacheControl = headerProbe.headers.get("cache-control") || "";
+  const contentTypeOptions = headerProbe.headers.get("x-content-type-options") || "";
+  const allowOrigin = headerProbe.headers.get("access-control-allow-origin");
+  if (!/no-store/.test(cacheControl) || contentTypeOptions !== "nosniff" || allowOrigin) {
+    throw new Error("security headers missing or CORS unexpectedly enabled");
+  }
+  pass("responses are no-store, nosniff, and send no CORS allow-origin header");
 }
 
 try {

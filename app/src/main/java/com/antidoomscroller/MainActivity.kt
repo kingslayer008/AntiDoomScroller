@@ -2,7 +2,9 @@ package com.antidoomscroller
 
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -20,6 +22,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AppGraph.init(application)
         ensureUnlockChannel(this)
+        // App-wide privacy and anti-tapjacking hardening:
+        // - FLAG_SECURE blocks screenshots, screen recording and recents thumbnails of household data/codes.
+        // - filterTouchesWhenObscured rejects touches while another window is drawn over this app.
+        // - hideOverlayWindows (Android 12+) hides untrusted overlay windows over sensitive actions.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.decorView.filterTouchesWhenObscured = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                window.setHideOverlayWindows(true)
+            } catch (_: SecurityException) {
+                // HIDE_OVERLAY_WINDOWS is a normal permission declared in the manifest; if an OEM
+                // refuses it, FLAG_SECURE + filterTouchesWhenObscured still apply.
+            }
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),

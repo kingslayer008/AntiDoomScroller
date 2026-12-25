@@ -43,6 +43,8 @@ data class AppLimit(
     val appLabel: String,
     val dailyLimitMinutes: Int,
     val proposedMinutes: Int,
+    /** Incremented by the partner's cap changes; grants from older epochs no longer count. */
+    val capEpoch: Int = 0,
 ) {
     val active: Boolean get() = dailyLimitMinutes > 0
 }
@@ -98,6 +100,8 @@ data class Grant(
     val issuedAt: Long,
     val redeemedAt: Long,
     val source: String,
+    /** Epoch of the app's limit when this top-up was issued. */
+    val capEpoch: Int = 0,
 )
 
 data class IssuedCode(
@@ -149,6 +153,7 @@ data class CachedGrant(
     val grantMinutes: Int,
     val dayKey: String,
     val source: String,
+    val capEpoch: Int = 0,
 )
 
 const val GRANT_REST_OF_DAY = -1

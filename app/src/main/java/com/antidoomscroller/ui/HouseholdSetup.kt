@@ -411,7 +411,7 @@ fun WaitingForPartnerScreen(
                         color = Accent,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 32.sp,
+                        fontSize = 28.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         letterSpacing = 2.sp,
                     )

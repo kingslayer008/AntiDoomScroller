@@ -198,6 +198,7 @@ class EnforcementController(
             usedMs = usedFor(limit),
             grants = grants,
             dayKey = dayKey,
+            capEpoch = limit.capEpoch,
         )
 
         if (managed) {
@@ -230,6 +231,7 @@ class EnforcementController(
             fgLimit.packageName,
             grants,
             dayKey,
+            fgLimit.capEpoch,
         ) ?: return
         val info = BlockInfo(
             packageName = fgLimit.packageName,

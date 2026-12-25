@@ -96,6 +96,7 @@ fun PartnerHome(
             grantMinutes = it.grantMinutes,
             dayKey = it.dayKey,
             source = it.source,
+            capEpoch = it.capEpoch,
         )
     }
     val activeLimits = limits.filter { it.active }
@@ -836,7 +837,7 @@ private fun LimitEditorDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "1 minute to 24 hours. Resets at midnight in the household timezone.",
+                    text = "1 minute to 24 hours. Saving a new cap resets today's top-ups for this app and invalidates outstanding codes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextFaint,
                 )

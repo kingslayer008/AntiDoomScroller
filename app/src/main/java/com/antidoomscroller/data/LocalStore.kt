@@ -154,6 +154,7 @@ class LocalStore(context: Context) {
                     put("appLabel", limit.appLabel)
                     put("dailyLimitMinutes", limit.dailyLimitMinutes)
                     put("proposedMinutes", limit.proposedMinutes)
+                    put("capEpoch", limit.capEpoch)
                 })
             }
         })
@@ -170,6 +171,7 @@ class LocalStore(context: Context) {
                     appLabel = item.optString("appLabel"),
                     dailyLimitMinutes = item.optInt("dailyLimitMinutes", 0),
                     proposedMinutes = item.optInt("proposedMinutes", 60),
+                    capEpoch = item.optInt("capEpoch", 0),
                 )
             }
         }
@@ -194,6 +196,7 @@ class LocalStore(context: Context) {
                 put("grantMinutes", grant.grantMinutes)
                 put("dayKey", grant.dayKey)
                 put("source", grant.source)
+                put("capEpoch", grant.capEpoch)
             })
         }
     }.toString()
@@ -211,6 +214,7 @@ class LocalStore(context: Context) {
                 grantMinutes = item.getInt("grantMinutes"),
                 dayKey = item.getString("dayKey"),
                 source = item.optString("source", "code"),
+                capEpoch = item.optInt("capEpoch", 0),
             )
         }
         return result

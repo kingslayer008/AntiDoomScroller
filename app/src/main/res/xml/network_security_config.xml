@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only system-trusted CAs are accepted, and cleartext HTTP is forbidden. This blocks
+     user-installed proxy CAs from intercepting Firebase / Cloudflare Worker traffic. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

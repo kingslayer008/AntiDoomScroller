@@ -144,8 +144,8 @@ fun AuthScreen(firebaseReady: Boolean, notice: String? = null) {
             error = "Enter a valid email address."
             return
         }
-        if (password.length < 6) {
-            error = "Password must be at least 6 characters."
+        if (password.length < 8) {
+            error = "Password must be at least 8 characters."
             return
         }
         scope.launch {

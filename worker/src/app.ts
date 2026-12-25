@@ -33,6 +33,10 @@ const MAX_CODE_ATTEMPTS = 5;
 const USER_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const USER_FAIL_LIMIT = 12;
 const ALLOWED_GRANTS = new Set([5, 15, 30, 60, -1]);
+const INVITE_FAIL_LIMIT = 10;
+const INVITE_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const MAX_BODY_BYTES = 64 * 1024;
+const REQUESTS_PER_MINUTE = 120;
 const MAX_DAILY_MINUTES = 1440;
 const PACKAGE_RE = /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
 const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -122,7 +126,9 @@ function grantLabel(minutes: number): string {
 }
 
 function generateInviteCode(): string {
-  const bytes = new Uint8Array(6);
+  // 8 chars from a 32-symbol alphabet = 40 bits of entropy. 6-char legacy codes remain
+  // accepted by joinHousehold until they expire, but every newly issued code is 8 chars.
+  const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
   let result = "";
   for (const byte of bytes) result += INVITE_ALPHABET[byte % INVITE_ALPHABET.length];
@@ -154,6 +160,34 @@ function requireRole(household: Record<string, any>, uid: string, role: Role): v
         : "Only the focus user can do that.",
     );
   }
+}
+
+// --- Invite-guess throttle (per Firebase account, 10 failures / 15 min) --------------------
+async function assertInviteAttemptAllowed(env: Env, uid: string): Promise<void> {
+  const snap = await getDoc(env, `_rateLimits/invite_${uid}`);
+  const now = Date.now();
+  if (!snap.exists) return;
+  const windowStart = Number(snap.data.windowStart ?? 0);
+  const failures = Number(snap.data.failures ?? 0);
+  if (windowStart > 0 && now - windowStart < INVITE_FAIL_WINDOW_MS && failures >= INVITE_FAIL_LIMIT) {
+    throw exhausted("Too many invalid invite attempts. Try again in a few minutes.");
+  }
+}
+
+async function recordInviteFailure(env: Env, uid: string): Promise<void> {
+  const path = `_rateLimits/invite_${uid}`;
+  await runTransaction(env, async (tx) => {
+    const snap = await tx.get(path);
+    const now = Date.now();
+    const windowStart = Number(snap.exists ? snap.data.windowStart ?? 0 : 0);
+    const inWindow = windowStart > 0 && now - windowStart < INVITE_FAIL_WINDOW_MS;
+    const failures = inWindow ? Number(snap.data.failures ?? 0) : 0;
+    tx.update(path, {
+      windowStart: inWindow ? windowStart : now,
+      failures: failures + 1,
+      updatedAt: now,
+    });
+  });
 }
 
 const householdRef = (hid: string) => `households/${hid}`;
@@ -294,8 +328,10 @@ async function joinHousehold(env: Env, user: AuthUser, data: Record<string, any>
   let householdId = "";
   let joinedRole: Role = "focus";
 
-  await runTransaction(env, async (tx) => {
-    const inviteSnap = await tx.get(`inviteCodes/${code}`);
+  await assertInviteAttemptAllowed(env, uid);
+  try {
+    await runTransaction(env, async (tx) => {
+      const inviteSnap = await tx.get(`inviteCodes/${code}`);
     if (!inviteSnap.exists) {
       throw invalid("That invite code isn't valid. Ask your partner for a new one.");
     }
@@ -329,12 +365,20 @@ async function joinHousehold(env: Env, user: AuthUser, data: Record<string, any>
       updates.partnerUid = uid;
       updates.partnerName = displayName;
     }
-    tx.update(householdRef(hid), updates);
-    tx.delete(`inviteCodes/${code}`);
-    tx.set(indexRef, { householdId: hid, role: joinedRole, joinedAt: now });
-    householdId = hid;
-  });
+      tx.update(householdRef(hid), updates);
+      tx.delete(`inviteCodes/${code}`);
+      tx.set(indexRef, { householdId: hid, role: joinedRole, joinedAt: now });
+      householdId = hid;
+    });
+  } catch (error) {
+    // Count failed invite attempts per account so invite codes cannot be brute-forced.
+    if (error instanceof ApiError && [400, 404, 409, 410].includes(error.status)) {
+      await recordInviteFailure(env, uid).catch(() => undefined);
+    }
+    throw error;
+  }
 
+  await deleteDoc(env, `_rateLimits/invite_${uid}`).catch(() => undefined);
   return { householdId, role: joinedRole, serverTime: now };
 }
 
@@ -447,14 +491,20 @@ async function setLimit(env: Env, user: AuthUser, data: Record<string, any>): Pr
     const h = hSnap.data;
     requireRole({ ...h, id: hid }, uid, "partner");
     const limitSnap = await tx.get(limitPath);
+    const metaPath = `households/${hid}/limitMeta/${packageName}`;
+    const metaSnap = await tx.get(metaPath);
     const existing = limitSnap.exists ? limitSnap.data : null;
     const appLabel = incomingLabel || String(existing?.appLabel ?? packageName);
+    // Every partner save starts a new cap epoch: older top-ups stop counting and outstanding
+    // codes for the previous epoch become invalid.
+    const nextEpoch = Math.max(Number(metaSnap.exists ? metaSnap.data.capEpoch ?? 0 : 0), Number(existing?.capEpoch ?? 0)) + 1;
     const patch: Record<string, any> = {
       packageName,
       appLabel,
       dailyLimitMinutes: minutes,
       proposedMinutes: existing?.proposedMinutes ?? minutes,
       active: true,
+      capEpoch: nextEpoch,
       updatedBy: uid,
       updatedAt: now,
     };
@@ -462,6 +512,7 @@ async function setLimit(env: Env, user: AuthUser, data: Record<string, any>): Pr
       patch.proposedBy = h.focusUid ?? null;
       patch.proposedAt = now;
     }
+    tx.update(metaPath, { packageName, capEpoch: nextEpoch, updatedAt: now });
     tx.update(limitPath, patch);
     tx.update(householdRef(hid), { policyVersion: Number(h.policyVersion ?? 1) + 1, updatedAt: now });
   });
@@ -482,6 +533,12 @@ async function removeLimit(env: Env, user: AuthUser, data: Record<string, any>):
     const h = hSnap.data;
     requireRole({ ...h, id: hid }, uid, "partner");
     const limitSnap = await tx.get(limitPath);
+    const metaPath = `households/${hid}/limitMeta/${packageName}`;
+    const metaSnap = await tx.get(metaPath);
+    // Advance the per-app epoch on removal too, so re-adding the same app can never revive
+    // an older top-up or old code.
+    const nextEpoch = Math.max(Number(metaSnap.exists ? metaSnap.data.capEpoch ?? 0 : 0), Number(limitSnap.exists ? limitSnap.data.capEpoch ?? 0 : 0)) + 1;
+    tx.update(metaPath, { packageName, capEpoch: nextEpoch, updatedAt: now });
     if (limitSnap.exists) tx.delete(limitPath);
     tx.update(householdRef(hid), { policyVersion: Number(h.policyVersion ?? 1) + 1, updatedAt: now });
   });
@@ -598,14 +655,24 @@ async function issueCode({ env, user, data, background }: RequestContext): Promi
     if (Number(req.expiresAt ?? 0) <= now) throw expired("That request has expired. Ask them to send a fresh request.");
 
     requestPackage = String(req.packageName ?? "");
+    if (!requestPackage) throw conflict("That unlock request has no app attached.");
     focusName = String(req.focusName ?? h.focusName ?? "Focus user") || "Focus user";
     partnerName = String(h.partnerName ?? "Your partner") || "Your partner";
+
+    // Bind the code to the app's current cap epoch. If the partner changes/removes the cap
+    // before redemption, the code becomes invalid instead of topping up the new cap.
+    const limitSnap = await tx.get(`households/${hid}/limits/${requestPackage}`);
+    if (!limitSnap.exists || Number(limitSnap.data.dailyLimitMinutes ?? 0) <= 0) {
+      throw conflict("That app has no active daily limit.");
+    }
+    const capEpoch = Number(limitSnap.data.capEpoch ?? 0);
 
     tx.set(secretPath, {
       requestId,
       householdId: hid,
       codeHash,
       grantMinutes,
+      capEpoch,
       expiresAt,
       attempts: 0,
       maxAttempts: MAX_CODE_ATTEMPTS,
@@ -651,6 +718,7 @@ async function remoteGrant({ env, user, data, background }: RequestContext): Pro
   let dayKey = "";
   let focusName = "Focus user";
   let partnerName = "Your partner";
+  let capEpoch = 0;
 
   await runTransaction(env, async (tx) => {
     const hSnap = await tx.get(householdRef(hid));
@@ -678,6 +746,13 @@ async function remoteGrant({ env, user, data, background }: RequestContext): Pro
       packageName = String(parsed.packageName ?? "");
       appLabel = String(parsed.appLabel ?? packageName) || packageName;
       if (!packageName) throw conflict("That request has no app attached.");
+      // A remote grant is a top-up for the app's *current* cap only. If the cap was removed or
+      // changed, the grant attaches to the new epoch (and clients ignore old-epoch top-ups).
+      const limitSnap = await tx.get(`households/${hid}/limits/${packageName}`);
+      if (!limitSnap.exists || Number(limitSnap.data.dailyLimitMinutes ?? 0) <= 0) {
+        throw conflict("That app has no active daily limit.");
+      }
+      capEpoch = Number(limitSnap.data.capEpoch ?? 0);
       pointerPath = `households/${hid}/openRequests/${packageName}`;
       pointerSnap = await tx.get(pointerPath);
     } else {
@@ -686,6 +761,7 @@ async function remoteGrant({ env, user, data, background }: RequestContext): Pro
       if (!limitSnap.exists || Number(limitSnap.data.dailyLimitMinutes ?? 0) <= 0) {
         throw conflict("That app has no active daily limit.");
       }
+      capEpoch = Number(limitSnap.data.capEpoch ?? 0);
       appLabel = optionalText(data.appLabel, 80) || String(limitSnap.data.appLabel ?? packageName) || packageName;
     }
 
@@ -697,6 +773,7 @@ async function remoteGrant({ env, user, data, background }: RequestContext): Pro
       appLabel,
       grantMinutes,
       dayKey,
+      capEpoch,
       issuedAt: now,
       redeemedAt: now,
       source: "remote",
@@ -735,6 +812,7 @@ async function remoteGrant({ env, user, data, background }: RequestContext): Pro
     appLabel,
     grantMinutes,
     dayKey,
+    capEpoch,
     issuedAt: now,
     redeemedAt: now,
     source: "remote",
@@ -750,12 +828,17 @@ type RedeemOutcome =
       appLabel: string;
       grantMinutes: number;
       dayKey: string;
+      capEpoch: number;
       issuedAt: number;
       redeemedAt: number;
       partnerName: string;
       focusName: string;
     }
-  | { ok: false; reason: "INVALID" | "MAX_ATTEMPTS" | "EXPIRED" | "RATE_LIMITED" | "NO_SECRET"; remaining?: number };
+  | {
+      ok: false;
+      reason: "INVALID" | "MAX_ATTEMPTS" | "EXPIRED" | "RATE_LIMITED" | "NO_SECRET" | "STALE_CAP";
+      remaining?: number;
+    };
 
 async function redeemCode({ env, user, data, background }: RequestContext): Promise<Record<string, any>> {
   const uid = user.uid;
@@ -793,6 +876,7 @@ async function redeemCode({ env, user, data, background }: RequestContext): Prom
 
     // All remaining reads happen before any writes below.
     const packageForPointer = String(req.packageName ?? "");
+    const currentLimitSnap = packageForPointer ? await tx.get(`households/${hid}/limits/${packageForPointer}`) : null;
     const pointerPath = packageForPointer ? `households/${hid}/openRequests/${packageForPointer}` : null;
     const pointerSnap = pointerPath ? await tx.get(pointerPath) : null;
 
@@ -831,6 +915,18 @@ async function redeemCode({ env, user, data, background }: RequestContext): Prom
       return { ok: false, reason: "EXPIRED" };
     }
 
+    // A code is bound to the cap epoch active when the partner issued it. If the partner has
+    // since changed or removed the cap, this code cannot add a top-up to the new cap.
+    const activeLimit = currentLimitSnap?.exists && Number(currentLimitSnap.data.dailyLimitMinutes ?? 0) > 0
+      ? currentLimitSnap.data
+      : null;
+    if (!activeLimit || Number(activeLimit.capEpoch ?? 0) !== Number(sec.capEpoch ?? 0)) {
+      tx.delete(secretPath);
+      resetToPending();
+      return { ok: false, reason: "STALE_CAP" };
+    }
+    const activeCapEpoch = Number(activeLimit.capEpoch ?? 0);
+
     const expectedHash = String(sec.codeHash ?? "");
     if (!expectedHash || !timingSafeEqualBase64(expectedHash, computedHash)) {
       const attempts = Number(sec.attempts ?? 0) + 1;
@@ -865,6 +961,7 @@ async function redeemCode({ env, user, data, background }: RequestContext): Prom
       appLabel,
       grantMinutes,
       dayKey,
+      capEpoch: activeCapEpoch,
       issuedAt: codeIssuedAt || now,
       redeemedAt: now,
       source: "code",
@@ -892,6 +989,7 @@ async function redeemCode({ env, user, data, background }: RequestContext): Prom
       appLabel,
       grantMinutes,
       dayKey,
+      capEpoch: activeCapEpoch,
       issuedAt: codeIssuedAt || now,
       redeemedAt: now,
       partnerName,
@@ -907,6 +1005,8 @@ async function redeemCode({ env, user, data, background }: RequestContext): Prom
         throw expired("That code has expired. Ask your partner to generate a new one.");
       case "NO_SECRET":
         throw expired("That code has expired. Ask your partner to generate a new one.");
+      case "STALE_CAP":
+        throw conflict("That code is no longer valid because the app's limit changed. Ask your partner for a new code.");
       case "MAX_ATTEMPTS":
         throw invalid("Incorrect code. No attempts left — ask your partner for a new code.");
       case "INVALID":
@@ -930,6 +1030,7 @@ async function redeemCode({ env, user, data, background }: RequestContext): Prom
     appLabel: outcome.appLabel,
     grantMinutes: outcome.grantMinutes,
     dayKey: outcome.dayKey,
+    capEpoch: outcome.capEpoch,
     issuedAt: outcome.issuedAt,
     redeemedAt: outcome.redeemedAt,
     source: "code",
@@ -1144,12 +1245,33 @@ export interface WaitUntilContext {
   waitUntil(promise: Promise<unknown>): void;
 }
 
+const requestBuckets = new Map<string, { windowStart: number; count: number }>();
+
+/** Best-effort per-isolate request throttle keyed by authenticated uid. */
+function allowWorkerRequest(uid: string): boolean {
+  const now = Date.now();
+  const windowMs = 60_000;
+  const bucket = requestBuckets.get(uid);
+  if (!bucket || now - bucket.windowStart >= windowMs) {
+    if (requestBuckets.size > 5000) requestBuckets.clear();
+    requestBuckets.set(uid, { windowStart: now, count: 1 });
+    return true;
+  }
+  if (bucket.count >= REQUESTS_PER_MINUTE) return false;
+  bucket.count += 1;
+  return true;
+}
+
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
     },
   });
 }
@@ -1176,6 +1298,16 @@ export async function handleRequest(request: Request, env: Env, ctx?: WaitUntilC
     return json(404, { error: { status: "NOT_FOUND", message: "Backend endpoint not found." } });
   }
 
+  // This API is consumed only by the native Android app. Reject browser-origin requests
+  // outright (the Worker sends no CORS headers either), which blocks cross-site abuse.
+  if (request.headers.get("origin") !== null) {
+    return json(403, { error: { status: "PERMISSION_DENIED", message: "Browser origins are not allowed." } });
+  }
+  const declaredLength = Number(request.headers.get("content-length") || "0");
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    return json(413, { error: { status: "PAYLOAD_TOO_LARGE", message: "Request body is too large." } });
+  }
+
   const authHeader = request.headers.get("Authorization") || "";
   if (!authHeader.startsWith("Bearer ")) {
     return json(401, { error: { status: "UNAUTHENTICATED", message: "Sign in first." } });
@@ -1190,14 +1322,28 @@ export async function handleRequest(request: Request, env: Env, ctx?: WaitUntilC
 
   try {
     const user = await verifyFirebaseIdToken(env, authHeader.slice("Bearer ".length).trim());
+    if (!allowWorkerRequest(user.uid)) {
+      return json(429, { error: { status: "RESOURCE_EXHAUSTED", message: "Too many requests. Slow down and try again." } });
+    }
+    let rawText: string;
+    try {
+      rawText = await request.text();
+    } catch {
+      throw invalid("Invalid request body.");
+    }
+    if (rawText.length > MAX_BODY_BYTES) {
+      return json(413, { error: { status: "PAYLOAD_TOO_LARGE", message: "Request body is too large." } });
+    }
     let rawBody: unknown;
     try {
-      rawBody = await request.json();
+      rawBody = JSON.parse(rawText);
     } catch {
       throw invalid("Invalid JSON body.");
     }
-    const body = asRecord(rawBody);
-    const data = asRecord(body.data);
+    if (rawBody === null || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      throw invalid("Invalid request body.");
+    }
+    const data = asRecord(asRecord(rawBody).data);
     const result = await handler({ env, user, data, background });
     return json(200, { result });
   } catch (error) {

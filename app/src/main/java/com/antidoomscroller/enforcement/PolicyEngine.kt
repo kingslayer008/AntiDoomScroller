@@ -8,8 +8,10 @@ import java.time.ZoneId
 /**
  * Pure daily-limit rules. The same rules drive blocking, partner usage views and unit tests.
  *
- * Grants are additive top-ups on top of today's base limit. A "rest of day" grant makes the
- * effective allowance unlimited for that app until the next daily reset.
+ * Grants are additive top-ups on top of today's base limit, but only when the grant's cap epoch
+ * matches the app's current limit epoch. When the partner changes or removes a cap, the epoch
+ * advances and all older top-ups for that app stop counting immediately. A "rest of day" grant
+ * makes the effective allowance unlimited for that app until the next daily reset.
  */
 object PolicyEngine {
     const val MINUTE_MS = 60_000L
@@ -23,10 +25,15 @@ object PolicyEngine {
         return Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate().toString()
     }
 
-    fun bonusMsFor(packageName: String, grants: List<CachedGrant>, dayKey: String): Long {
+    fun bonusMsFor(
+        packageName: String,
+        grants: List<CachedGrant>,
+        dayKey: String,
+        capEpoch: Int = 0,
+    ): Long {
         var bonus = 0L
         for (grant in grants) {
-            if (grant.packageName != packageName || grant.dayKey != dayKey) continue
+            if (grant.packageName != packageName || grant.dayKey != dayKey || grant.capEpoch != capEpoch) continue
             if (grant.grantMinutes == GRANT_REST_OF_DAY) return Long.MAX_VALUE
             if (grant.grantMinutes > 0) {
                 bonus += grant.grantMinutes * MINUTE_MS
@@ -35,9 +42,15 @@ object PolicyEngine {
         return bonus
     }
 
-    fun hasRestOfDay(packageName: String, grants: List<CachedGrant>, dayKey: String): Boolean =
+    fun hasRestOfDay(
+        packageName: String,
+        grants: List<CachedGrant>,
+        dayKey: String,
+        capEpoch: Int = 0,
+    ): Boolean =
         grants.any {
-            it.packageName == packageName && it.dayKey == dayKey && it.grantMinutes == GRANT_REST_OF_DAY
+            it.packageName == packageName && it.dayKey == dayKey && it.capEpoch == capEpoch &&
+                it.grantMinutes == GRANT_REST_OF_DAY
         }
 
     /** Null means unlimited for the rest of the day. */
@@ -46,9 +59,10 @@ object PolicyEngine {
         packageName: String,
         grants: List<CachedGrant>,
         dayKey: String,
+        capEpoch: Int = 0,
     ): Long? {
         if (dailyLimitMinutes <= 0) return 0L
-        val bonus = bonusMsFor(packageName, grants, dayKey)
+        val bonus = bonusMsFor(packageName, grants, dayKey, capEpoch)
         if (bonus == Long.MAX_VALUE) return null
         return dailyLimitMinutes * MINUTE_MS + bonus
     }
@@ -59,9 +73,10 @@ object PolicyEngine {
         usedMs: Long,
         grants: List<CachedGrant>,
         dayKey: String,
+        capEpoch: Int = 0,
     ): Boolean {
         if (dailyLimitMinutes <= 0) return false
-        val limit = effectiveLimitMs(dailyLimitMinutes, packageName, grants, dayKey) ?: return false
+        val limit = effectiveLimitMs(dailyLimitMinutes, packageName, grants, dayKey, capEpoch) ?: return false
         return usedMs >= limit
     }
 
