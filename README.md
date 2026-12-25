@@ -12,8 +12,8 @@ An Android app for daily app limits with a human key holder. The **focus user** 
 - **Firebase project:** `antidoomscroller-2026` on Spark — Email/Password + Google Sign-In enabled, Firestore `(default)` in `asia-south1`, Firestore rules/indexes deployed.
 - **Worker backend tests:** **110/110** checks pass both in-process and over HTTPS against the deployed Worker, using real Firebase Auth tokens, Firestore, and the Firebase service account. They include live Firestore security-rules checks, invite brute-force throttling, browser-origin/body-size rejection, cap-epoch behavior, and security headers. Test accounts and documents are deleted afterwards.
 - **Workers runtime:** verified with `wrangler dev` (local `workerd`) against live Firebase, plus a live Android-app test: signed in, created a household through the Worker, received an invite code, then cleaned up.
-- **Android app:** version `0.3.0` calls the Worker for backend operations and includes the security hardening below (R8 shrinking, app-wide FLAG_SECURE, overlay-tap protection, system-CA-only TLS, no backups, sign-out guard, 8-char passwords). Google Sign-In uses AndroidX Credential Manager; email/password and Google sign-in both work. Demo mode and the overlay/Device Owner enforcement engines are unchanged.
-- **Release:** `v0.3.0` is built and published by GitHub Actions as `AntiDoomscroller-release.apk` (signed with the release keystore whose SHA-1/SHA-256 are registered in Firebase). `v0.2.0` was the first Worker-backed release; `v0.1.0` used Firebase Cloud Functions and is obsolete.
+- **Android app:** version `0.3.1` calls the Worker for backend operations and includes the security hardening below (R8 shrinking, app-wide FLAG_SECURE, overlay-tap protection, system-CA-only TLS, no backups, sign-out guard, 8-char passwords). Google Sign-In uses AndroidX Credential Manager; email/password and Google sign-in both work. Demo mode and the overlay/Device Owner enforcement engines are unchanged.
+- **Release:** `v0.3.1` is built and published by GitHub Actions as `AntiDoomscroller-release.apk` (signed with the release keystore whose SHA-1/SHA-256 are registered in Firebase). `v0.3.0` was the first hardened release but R8 resource shrinking accidentally removed the Google web-client string behind the dynamic lookup, hiding the Google button; v0.3.1 keeps it with `res/raw/keep.xml`. `v0.2.0` was the first Worker-backed release; `v0.1.0` used Firebase Cloud Functions and is obsolete.
 - **Secrets:** none are tracked in git. `google-services.json`, keystores, `.dev.vars`, and service-account JSON are gitignored; CI reads its copies from encrypted GitHub Actions secrets.
 
 > Earlier history contained `app/google-services.json` and a development keystore; both were purged from the rewritten `main` history on 2026-12-25. The Firebase client API key was briefly exposed there: restrict/rotate it in Google Cloud Console if you want to treat it as compromised (API restrictions: Identity Toolkit, Firestore, FCM; Android app restriction: `com.antidoomscroller` + signing SHA-1).
@@ -42,7 +42,7 @@ An Android app for daily app limits with a human key holder. The **focus user** 
 - **Sign-out guard:** a live-household focus user cannot sign out while any active limit exists ("Ask your partner to remove active limits before signing out"). This closes an in-app one-tap enforcement bypass (clearing app data/uninstalling remains a detectable bypass covered by partner health alerts).
 - **Password minimum 8 characters** in the sign-up form (Firebase's server-side default remains the hard floor; configure a stricter Firebase Auth password policy in the console for server-enforced length/complexity).
 - **Notifications** are marked `VISIBILITY_PRIVATE` so content is hidden on secure lock screens.
-- **Release hardening:** R8 code shrinking/obfuscation + resource shrinking enabled; release APK shrank from ~14.5 MB to ~3.3 MB. Verified live on API 37 after R8 + hardening (sign-in → Create household via Worker → invite screen).
+- **Release hardening:** R8 code shrinking/obfuscation + resource shrinking enabled; release APK shrank from ~14.5 MB to ~3.3 MB. Verified live on API 37 after R8 + hardening (sign-in → Create household via Worker → invite screen). `app/src/main/res/raw/keep.xml` explicitly keeps the Google Services-generated `default_web_client_id` string, which is looked up dynamically so builds without `google-services.json` still compile; without this keep rule resource shrinking removes it and hides **Continue with Google** (the v0.3.0 regression fixed in v0.3.1).
 - **No secrets in git:** config, keystores, `.dev.vars`, `.firebaserc`, and `opencode.json` are untracked/gitignored; history was rewritten to purge earlier accidental config/key commits.
 
 ### Top-up bug fix
@@ -252,7 +252,7 @@ Local runtime check: `npm run dev` (Wrangler/workerd) + create-household smoke t
 
 ## Quick start for users
 
-1. Download the latest APK from the [v0.3.0 release](https://github.com/kingslayer008/AntiDoomScroller/releases/tag/v0.3.0) (asset `AntiDoomscroller-release.apk`) and install it (Android 8.0+; allow install from that source).
+1. Download the latest APK from the [v0.3.1 release](https://github.com/kingslayer008/AntiDoomScroller/releases/tag/v0.3.1) (asset `AntiDoomscroller-release.apk`) and install it (Android 8.0+; allow install from that source).
 2. Sign in with Google or email; create a household as Focus user (or join with a partner's code).
 3. Partner joins with the invite code, then sets caps under **Limits**; focus user enables Usage access + Accessibility on **Protection**.
 4. At the daily cap the app blocks. Requests can be answered by remote unlock or a one-time code.
@@ -296,7 +296,7 @@ Release checksum: see `AntiDoomscroller-release.apk.sha256` on the release.
 
 | Symptom | Fix |
 | --- | --- |
-| `NOT_FOUND` on Create household | You are on the old **v0.1.0** APK, which calls Firebase Cloud Functions (never deployed). Install the latest v0.3.0 APK, which calls the Worker. |
+| `NOT_FOUND` on Create household | You are on the old **v0.1.0** APK, which calls Firebase Cloud Functions (never deployed). Install the latest v0.3.1 APK, which calls the Worker. |
 | "Can't reach the unlock service" / network error | Check `https://antidoomscroller-api.dinesh21a.workers.dev/health`; ensure the phone has internet. Worker errors: `cd worker && npx wrangler tail`. |
 | Worker returns 500 on first call | Secret missing/invalid. `npx wrangler secret list`; re-set `FIREBASE_SERVICE_ACCOUNT_BASE64` with `npx wrangler secret put`. Service account needs Firestore + FCM permissions (Firebase Admin SDK service agent). |
 | 401 / "Sign in again" | Firebase ID token expired/revoked; sign out and in. The client already force-refreshes once on 401. |
